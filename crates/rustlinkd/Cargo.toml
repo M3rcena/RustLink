@@ -1,0 +1,32 @@
+[package]
+name = "rustlinkd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "RustLink background daemon for Linux: TLS 1.3 transport, LAN discovery, pairing, and modular feature plugins"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "rustlinkd"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+rustlink-core.workspace = true
+rustlink-crypto.workspace = true
+rustlink-ipc.workspace = true
+rustlink-protocol.workspace = true
+rustlink-transport.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

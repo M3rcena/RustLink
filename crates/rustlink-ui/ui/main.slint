@@ -1,0 +1,1137 @@
+import { ScrollView } from "std-widgets.slint";
+import { DeviceRow, EventRow, FeatureRow, Theme } from "./theme.slint";
+import {
+    BrandLogo,
+    BrandMark,
+    PillButton,
+    PrimaryGradientButton,
+    SecondaryButton,
+    StatusPill,
+    StyledTextInput,
+    SvgIcon,
+    ThemeSwatchBar,
+} from "./components.slint";
+import { SplashWindow } from "./splash.slint";
+import { WelcomeView } from "./welcome.slint";
+
+export { DeviceRow, EventRow, FeatureRow, Theme, SplashWindow }
+
+component SidebarNavItem {
+    in property <string> label: "";
+    in property <string> icon_commands: "";
+    in property <bool> active: false;
+    in property <bool> collapsed: false;
+    in property <string> badge_text: "";
+    callback clicked();
+
+    height: 44px;
+
+    Rectangle {
+        border-radius: 12px;
+        background: root.active
+            ? Theme.accent
+            : (touch.has-hover ? (Theme.is_dark ? #ffffff0d : #0000000a) : transparent);
+        drop-shadow-blur: root.active ? 14px : 0px;
+        drop-shadow-color: root.active ? Theme.accent_glow : transparent;
+        drop-shadow-offset-y: 4px;
+        animate background { duration: 150ms; }
+
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+
+        HorizontalLayout {
+            padding-left: root.collapsed ? 0px : 14px;
+            padding-right: root.collapsed ? 0px : 12px;
+            alignment: root.collapsed ? center : space-between;
+
+            HorizontalLayout {
+                spacing: root.collapsed ? 0px : 12px;
+                alignment: center;
+
+                VerticalLayout {
+                    alignment: center;
+                    SvgIcon {
+                        commands: root.icon_commands;
+                        stroke_color: root.active ? #ffffff : Theme.text_secondary;
+                        size: 18px;
+                    }
+                }
+
+                if !root.collapsed: Text {
+                    text: root.label;
+                    color: root.active ? #ffffff : Theme.text_secondary;
+                    font-size: 13px;
+                    font-weight: root.active ? 700 : 500;
+                    vertical-alignment: center;
+                }
+            }
+
+            if !root.collapsed && root.badge_text != "": VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 20px;
+                    border-radius: 10px;
+                    background: root.active ? #ffffff28 : Theme.bg_card_secondary;
+
+                    HorizontalLayout {
+                        padding-left: 7px;
+                        padding-right: 7px;
+                        Text {
+                            text: root.badge_text;
+                            color: root.active ? #ffffff : Theme.text_muted;
+                            font-size: 10px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component PlannedFeatureCard {
+    in property <string> title: "";
+    in property <string> capability: "";
+    in property <string> description: "";
+    in property <string> icon_commands: "";
+
+    Rectangle {
+        border-radius: 18px;
+        background: Theme.bg_card;
+        border-width: 1px;
+        border-color: Theme.border_subtle;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: Theme.card_shadow_color;
+
+        VerticalLayout {
+            padding: 28px;
+            spacing: 16px;
+
+            HorizontalLayout {
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 14px;
+                    alignment: start;
+
+                    Rectangle {
+                        width: 46px;
+                        height: 46px;
+                        border-radius: 14px;
+                        background: Theme.accent.transparentize(0.84);
+                        border-width: 1px;
+                        border-color: Theme.accent.transparentize(0.55);
+
+                        HorizontalLayout {
+                            alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                SvgIcon {
+                                    commands: root.icon_commands;
+                                    stroke_color: Theme.accent;
+                                    size: 22px;
+                                }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 3px;
+
+                        Text {
+                            text: root.title;
+                            color: Theme.text_primary;
+                            font-size: 20px;
+                            font-weight: 800;
+                        }
+
+                        Text {
+                            text: "Planned feature plugin slot";
+                            color: Theme.text_muted;
+                            font-size: 12px;
+                            font-weight: 600;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    StatusPill {
+                        label: root.capability;
+                        tone: Theme.accent;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border_subtle;
+            }
+
+            Text {
+                text: root.description;
+                color: Theme.text_secondary;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+component KeyValueRow {
+    in property <string> label: "";
+    in property <string> value: "";
+
+    HorizontalLayout {
+        spacing: 14px;
+        Text {
+            width: 170px;
+            text: root.label;
+            color: Theme.text_muted;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.value;
+            color: Theme.text_primary;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "RustLink";
+    preferred-width: 1180px;
+    preferred-height: 760px;
+    min-width: 940px;
+    min-height: 620px;
+    background: Theme.bg_app;
+    default-font-family: "Adwaita Sans";
+
+    // Global shell state
+    in-out property <bool> is_entered: false;
+    in-out property <int> active_tab: 0; // 0: Devices, 1: Notifications, 2: Messages, 3: Files, 4: Clipboard, 5: Events, 6: Settings
+    in-out property <bool> sidebar_collapsed: false;
+    in-out property <bool> is_dark_mode <=> Theme.is_dark;
+    in-out property <int> theme_preset <=> Theme.preset;
+
+    // Daemon & identity state
+    in-out property <bool> daemon_online: false;
+    in-out property <bool> embedded_daemon: true;
+    in-out property <string> local_name: "Linux Desktop";
+    in-out property <string> local_device_type: "desktop";
+    in-out property <string> local_device_id: "";
+    in-out property <string> local_fingerprint_full: "";
+    in-out property <string> local_fingerprint_short: "";
+    in-out property <string> local_tcp_addr: "";
+    in-out property <string> local_discovery_text: "disabled";
+    in-out property <string> local_socket_path: "";
+    in-out property <int> connected_peers_count: 0;
+    in-out property <int> trusted_peers_count: 0;
+
+    // Interactive form & simulator state
+    in-out property <string> connect_address_input: "";
+    in-out property <string> ping_message_input: "Hello from RustLink";
+    in-out property <bool> simulator_running: false;
+    in-out property <string> simulator_port_text: "";
+    in-out property <string> notice_text: "";
+    in-out property <bool> notice_is_error: false;
+
+    // Models
+    in-out property <[DeviceRow]> devices: [];
+    in-out property <[EventRow]> events: [];
+    in-out property <[FeatureRow]> features: [];
+
+    // Rust callbacks
+    callback select_theme_preset(int);
+    callback toggle_theme();
+    callback refresh_requested();
+    callback connect_peer(string);
+    callback pair_device(string);
+    callback accept_pair(string);
+    callback reject_pair(string);
+    callback unpair_device(string);
+    callback ping_device(string, string);
+    callback start_simulator();
+    callback stop_simulator();
+    callback simulator_accept_desktop();
+    callback clear_events();
+    callback dismiss_notice();
+    callback replay_welcome();
+
+    if !root.is_entered: WelcomeView {
+        local_name: root.local_name;
+        local_fingerprint_short: root.local_fingerprint_short;
+        local_endpoint: root.local_tcp_addr;
+        daemon_online: root.daemon_online;
+        enter_workspace => { root.is_entered = true; }
+        enter_with_simulator => {
+            root.is_entered = true;
+            root.active_tab = 0;
+            root.start_simulator();
+        }
+        select_theme_preset(idx) => { root.select_theme_preset(idx); }
+        toggle_theme => { root.toggle_theme(); }
+    }
+
+    if root.is_entered: HorizontalLayout {
+        width: 100%;
+        height: 100%;
+
+        // Collapsible Sidebar (matches Udeler Reborn rounded inner-edge rail)
+        Rectangle {
+            width: root.sidebar_collapsed ? 82px : 256px;
+            horizontal-stretch: 0;
+            animate width {
+                duration: 180ms;
+                easing: ease-out;
+            }
+
+            Rectangle {
+                x: -1px;
+                y: -1px;
+                width: parent.width + 1px;
+                height: parent.height + 2px;
+                background: Theme.bg_sidebar;
+                border-top-right-radius: 24px;
+                border-bottom-right-radius: 24px;
+                border-width: 1px;
+                border-color: Theme.border_subtle;
+                drop-shadow-blur: 20px;
+                drop-shadow-color: Theme.card_shadow_color;
+                drop-shadow-offset-x: 4px;
+            }
+
+            VerticalLayout {
+                padding: root.sidebar_collapsed ? 14px : 18px;
+                spacing: 14px;
+
+                // Brand header + collapse toggle
+                if !root.sidebar_collapsed: HorizontalLayout {
+                    alignment: space-between;
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+
+                    BrandLogo {
+                        mark_size: 34px;
+                        font_size: 15px;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 32px;
+                            height: 32px;
+                            border-radius: 10px;
+                            background: touch_collapse.has-hover ? Theme.bg_card_secondary : transparent;
+                            border-width: 1px;
+                            border-color: touch_collapse.has-hover ? Theme.border_subtle : transparent;
+                            animate background { duration: 140ms; }
+
+                            touch_collapse := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.sidebar_collapsed = true; }
+                            }
+
+                            HorizontalLayout {
+                                alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
+                                    SvgIcon {
+                                        commands: "M11 19l-7-7 7-7m8 14l-7-7 7-7";
+                                        stroke_color: touch_collapse.has-hover ? Theme.accent : Theme.text_muted;
+                                        size: 16px;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.sidebar_collapsed: VerticalLayout {
+                    alignment: center;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        alignment: center;
+                        BrandMark { size: 36px; }
+                    }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 36px;
+                            height: 28px;
+                            border-radius: 8px;
+                            background: touch_expand.has-hover ? Theme.bg_card_secondary : transparent;
+                            border-width: 1px;
+                            border-color: touch_expand.has-hover ? Theme.accent : Theme.border_subtle;
+
+                            touch_expand := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.sidebar_collapsed = false; }
+                            }
+
+                            HorizontalLayout {
+                                alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
+                                    SvgIcon {
+                                        commands: "M13 5l7 7-7 7M5 5l7 7-7 7";
+                                        stroke_color: touch_expand.has-hover ? Theme.accent : Theme.text_muted;
+                                        size: 15px;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border_subtle;
+                }
+
+                // Navigation Tabs
+                VerticalLayout {
+                    spacing: 6px;
+
+                    SidebarNavItem {
+                        label: "Devices";
+                        icon_commands: "M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z";
+                        active: root.active_tab == 0;
+                        collapsed: root.sidebar_collapsed;
+                        badge_text: root.connected_peers_count > 0 ? "\{root.connected_peers_count}" : "";
+                        clicked => { root.active_tab = 0; }
+                    }
+
+                    SidebarNavItem {
+                        label: "Notifications";
+                        icon_commands: "M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9";
+                        active: root.active_tab == 1;
+                        collapsed: root.sidebar_collapsed;
+                        badge_text: "Next";
+                        clicked => { root.active_tab = 1; }
+                    }
+
+                    SidebarNavItem {
+                        label: "Messages";
+                        icon_commands: "M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z";
+                        active: root.active_tab == 2;
+                        collapsed: root.sidebar_collapsed;
+                        badge_text: "Next";
+                        clicked => { root.active_tab = 2; }
+                    }
+
+                    SidebarNavItem {
+                        label: "Photos & Files";
+                        icon_commands: "M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z";
+                        active: root.active_tab == 3;
+                        collapsed: root.sidebar_collapsed;
+                        badge_text: "Next";
+                        clicked => { root.active_tab = 3; }
+                    }
+
+                    SidebarNavItem {
+                        label: "Clipboard";
+                        icon_commands: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2";
+                        active: root.active_tab == 4;
+                        collapsed: root.sidebar_collapsed;
+                        badge_text: "Next";
+                        clicked => { root.active_tab = 4; }
+                    }
+
+                    SidebarNavItem {
+                        label: "Live Events";
+                        icon_commands: "M13 10V3L4 14h7v7l9-11h-7z";
+                        active: root.active_tab == 5;
+                        collapsed: root.sidebar_collapsed;
+                        badge_text: root.events.length > 0 ? "\{root.events.length}" : "";
+                        clicked => { root.active_tab = 5; }
+                    }
+
+                    SidebarNavItem {
+                        label: "Settings";
+                        icon_commands: "M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z";
+                        active: root.active_tab == 6;
+                        collapsed: root.sidebar_collapsed;
+                        clicked => { root.active_tab = 6; }
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                // Local Host Status Card (Bottom of Sidebar)
+                if !root.sidebar_collapsed: Rectangle {
+                    border-radius: 14px;
+                    background: Theme.bg_card_secondary;
+                    border-width: 1px;
+                    border-color: Theme.border_subtle;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: root.local_name;
+                                color: Theme.text_primary;
+                                font-size: 13px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: root.daemon_online ? Theme.success : Theme.warning;
+                            }
+                        }
+
+                        Text {
+                            text: root.local_fingerprint_short;
+                            color: Theme.text_muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            text: "\{root.connected_peers_count} connected  •  \{root.trusted_peers_count} paired";
+                            color: Theme.accent;
+                            font-size: 11px;
+                            font-weight: 700;
+                        }
+                    }
+                }
+
+                if !root.sidebar_collapsed: PillButton {
+                    icon_commands: "M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15";
+                    icon_color: Theme.accent;
+                    text: "Refresh Daemon";
+                    clicked => { root.refresh_requested(); }
+                }
+            }
+        }
+
+        // Main Content Pane
+        ScrollView {
+            horizontal-stretch: 1;
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                padding: 28px;
+                spacing: 20px;
+
+                // Dismissible Notice Toast Banner
+                if root.notice_text != "": Rectangle {
+                    border-radius: 14px;
+                    background: root.notice_is_error
+                        ? #ef444422
+                        : Theme.accent.transparentize(0.84);
+                    border-width: 1px;
+                    border-color: root.notice_is_error
+                        ? #ef444466
+                        : Theme.accent.transparentize(0.50);
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 12px;
+                        padding-top: 10px;
+                        padding-bottom: 10px;
+                        spacing: 12px;
+                        alignment: space-between;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.notice_text;
+                            color: Theme.text_primary;
+                            font-size: 13px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+
+                        SecondaryButton {
+                            btn_height: 30px;
+                            text: "Dismiss";
+                            clicked => { root.dismiss_notice(); }
+                        }
+                    }
+                }
+
+                // TAB 0: DEVICES & PAIRING
+                if root.active_tab == 0: VerticalLayout {
+                    spacing: 18px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 16px;
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "Devices & Pairing";
+                                color: Theme.text_primary;
+                                font-size: 24px;
+                                font-weight: 800;
+                            }
+                            Text {
+                                text: "Connect over TLS 1.3, verify the 6-digit SAS code, and send live encrypted pings.";
+                                color: Theme.text_secondary;
+                                font-size: 13px;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: end;
+
+                            if !root.simulator_running: PrimaryGradientButton {
+                                btn_height: 42px;
+                                text: "Start Phone Simulator";
+                                icon_commands: "M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z";
+                                clicked => { root.start_simulator(); }
+                            }
+
+                            if root.simulator_running: SecondaryButton {
+                                btn_height: 42px;
+                                danger: true;
+                                text: "Stop Simulator (" + root.simulator_port_text + ")";
+                                icon_commands: "M6 18L18 6M6 6l12 12";
+                                clicked => { root.stop_simulator(); }
+                            }
+                        }
+                    }
+
+                    // Direct Connect + Ping Message Card
+                    Rectangle {
+                        border-radius: 16px;
+                        background: Theme.bg_card;
+                        border-width: 1px;
+                        border-color: Theme.border_subtle;
+                        drop-shadow-blur: 14px;
+                        drop-shadow-color: Theme.card_shadow_color;
+
+                        HorizontalLayout {
+                            padding: 16px;
+                            spacing: 12px;
+
+                            StyledTextInput {
+                                horizontal-stretch: 3;
+                                text <=> root.connect_address_input;
+                                placeholder: "Peer TCP address (e.g. 127.0.0.1:17162)";
+                                icon_commands: "M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3";
+                                accepted => { root.connect_peer(root.connect_address_input); }
+                            }
+
+                            PrimaryGradientButton {
+                                btn_height: 44px;
+                                text: "Connect";
+                                clicked => { root.connect_peer(root.connect_address_input); }
+                            }
+
+                            StyledTextInput {
+                                horizontal-stretch: 2;
+                                text <=> root.ping_message_input;
+                                placeholder: "Ping message";
+                                icon_commands: "M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z";
+                            }
+                        }
+                    }
+
+                    // Empty State
+                    if root.devices.length == 0: Rectangle {
+                        border-radius: 18px;
+                        background: Theme.bg_card;
+                        border-width: 1px;
+                        border-color: Theme.border_subtle;
+
+                        VerticalLayout {
+                            padding: 40px;
+                            spacing: 12px;
+                            alignment: center;
+
+                            HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 56px;
+                                    height: 56px;
+                                    border-radius: 16px;
+                                    background: Theme.accent.transparentize(0.84);
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            SvgIcon {
+                                                commands: "M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z";
+                                                stroke_color: Theme.accent;
+                                                size: 26px;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: "No devices connected yet";
+                                color: Theme.text_primary;
+                                font-size: 17px;
+                                font-weight: 800;
+                                horizontal-alignment: center;
+                            }
+
+                            Text {
+                                text: "Click Start Phone Simulator above to spin up a local simulated phone over TLS 1.3, or enter a LAN peer's IP:port.";
+                                color: Theme.text_secondary;
+                                font-size: 13px;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // Connected / Discovered Device Cards
+                    for dev in root.devices: Rectangle {
+                        border-radius: 16px;
+                        background: Theme.bg_card;
+                        border-width: 1px;
+                        border-color: dev.pairing_state == "paired"
+                            ? Theme.success.transparentize(0.65)
+                            : Theme.border_subtle;
+                        drop-shadow-blur: 14px;
+                        drop-shadow-color: Theme.card_shadow_color;
+
+                        HorizontalLayout {
+                            padding: 18px;
+                            spacing: 16px;
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                spacing: 14px;
+                                horizontal-stretch: 1;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 46px;
+                                        height: 46px;
+                                        border-radius: 14px;
+                                        background: Theme.bg_card_secondary;
+                                        border-width: 1px;
+                                        border-color: Theme.border_subtle;
+
+                                        HorizontalLayout {
+                                            alignment: center;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                SvgIcon {
+                                                    commands: "M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z";
+                                                    stroke_color: dev.status == "connected" ? Theme.success : Theme.text_muted;
+                                                    size: 22px;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    horizontal-stretch: 1;
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+
+                                        Text {
+                                            text: dev.name;
+                                            color: Theme.text_primary;
+                                            font-size: 16px;
+                                            font-weight: 800;
+                                            vertical-alignment: center;
+                                        }
+
+                                        StatusPill {
+                                            label: dev.status == "connected" ? "Connected"
+                                                : (dev.status == "discovered" ? "Discovered" : "Offline");
+                                            tone: dev.status == "connected" ? Theme.success
+                                                : (dev.status == "discovered" ? Theme.accent : Theme.text_muted);
+                                        }
+
+                                        StatusPill {
+                                            label: dev.pairing_state == "paired" ? "Paired"
+                                                : (dev.pairing_state == "pending_out" ? ("Verify SAS: " + dev.pairing_code)
+                                                : (dev.pairing_state == "pending_in" ? ("Incoming SAS: " + dev.pairing_code)
+                                                : "Unpaired"));
+                                            tone: dev.pairing_state == "paired" ? Theme.success
+                                                : (dev.pairing_state == "unpaired" ? Theme.text_muted : Theme.warning);
+                                        }
+                                    }
+
+                                    Text {
+                                        text: dev.device_type + "  •  " + dev.address + "  •  FP " + dev.fingerprint_short + dev.rtt_text;
+                                        color: Theme.text_secondary;
+                                        font-size: 12px;
+                                    }
+
+                                    Text {
+                                        text: "ID: " + dev.id;
+                                        color: Theme.text_muted;
+                                        font-size: 11px;
+                                    }
+                                }
+                            }
+
+                            // Device Actions
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: end;
+
+                                if dev.pairing_state == "unpaired": VerticalLayout {
+                                    alignment: center;
+                                    PrimaryGradientButton {
+                                        btn_height: 38px;
+                                        text: "Pair";
+                                        clicked => { root.pair_device(dev.id); }
+                                    }
+                                }
+
+                                if dev.pairing_state == "pending_out" && dev.is_simulator: VerticalLayout {
+                                    alignment: center;
+                                    PrimaryGradientButton {
+                                        btn_height: 38px;
+                                        text: "Accept on Phone Sim";
+                                        clicked => { root.simulator_accept_desktop(); }
+                                    }
+                                }
+
+                                if dev.pairing_state == "pending_in": HorizontalLayout {
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        PrimaryGradientButton {
+                                            btn_height: 38px;
+                                            text: "Accept";
+                                            clicked => { root.accept_pair(dev.id); }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SecondaryButton {
+                                            btn_height: 38px;
+                                            danger: true;
+                                            text: "Reject";
+                                            clicked => { root.reject_pair(dev.id); }
+                                        }
+                                    }
+                                }
+
+                                if dev.pairing_state == "paired": HorizontalLayout {
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        PrimaryGradientButton {
+                                            btn_height: 38px;
+                                            text: "Send Ping";
+                                            clicked => { root.ping_device(dev.id, root.ping_message_input); }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SecondaryButton {
+                                            btn_height: 38px;
+                                            text: "Unpair";
+                                            clicked => { root.unpair_device(dev.id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // TABS 1..4: PLANNED MODULAR FEATURE SLOTS
+                if root.active_tab == 1: PlannedFeatureCard {
+                    title: "Notifications";
+                    capability: "rustlink.notifications";
+                    icon_commands: "M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9";
+                    description: "Mirror Android and iOS notifications natively onto your Linux desktop over org.freedesktop.Notifications (zbus) with inline dismiss and quick-reply support.";
+                }
+
+                if root.active_tab == 2: PlannedFeatureCard {
+                    title: "Messages & SMS";
+                    capability: "rustlink.sms";
+                    icon_commands: "M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z";
+                    description: "Read recent SMS threads and send replies directly from Linux over the authenticated TLS 1.3 peer channel.";
+                }
+
+                if root.active_tab == 3: PlannedFeatureCard {
+                    title: "Photos & File Transfer";
+                    capability: "rustlink.files";
+                    icon_commands: "M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z";
+                    description: "Browse recent phone photos and stream chunked, SHA-256 verified files between Linux and mobile at full LAN speed.";
+                }
+
+                if root.active_tab == 4: PlannedFeatureCard {
+                    title: "Clipboard Sync";
+                    capability: "rustlink.clipboard";
+                    icon_commands: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2";
+                    description: "Two-way Wayland/X11 clipboard synchronization with size caps and sensitive-content filtering for password managers.";
+                }
+
+                // TAB 5: LIVE EVENTS
+                if root.active_tab == 5: VerticalLayout {
+                    spacing: 16px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        VerticalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "Live Daemon Events";
+                                color: Theme.text_primary;
+                                font-size: 24px;
+                                font-weight: 800;
+                            }
+                            Text {
+                                text: "Real-time event feed subscribed over the rustlink-ipc Unix domain socket.";
+                                color: Theme.text_secondary;
+                                font-size: 13px;
+                            }
+                        }
+
+                        SecondaryButton {
+                            btn_height: 38px;
+                            text: "Clear Log";
+                            clicked => { root.clear_events(); }
+                        }
+                    }
+
+                    Rectangle {
+                        border-radius: 16px;
+                        background: Theme.bg_card;
+                        border-width: 1px;
+                        border-color: Theme.border_subtle;
+
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 8px;
+
+                            if root.events.length == 0: Text {
+                                text: "No events recorded yet. Connect, pair, or ping a device to watch live events stream in.";
+                                color: Theme.text_muted;
+                                font-size: 13px;
+                            }
+
+                            for ev in root.events: Rectangle {
+                                border-radius: 10px;
+                                background: Theme.bg_card_secondary;
+                                border-width: 1px;
+                                border-color: Theme.border_subtle;
+
+                                HorizontalLayout {
+                                    padding: 10px;
+                                    spacing: 10px;
+
+                                    StatusPill {
+                                        label: ev.tag;
+                                        tone: ev.tone == "success" ? Theme.success
+                                            : (ev.tone == "warning" ? Theme.warning
+                                            : (ev.tone == "error" ? Theme.danger : Theme.accent));
+                                    }
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: ev.summary;
+                                        color: Theme.text_primary;
+                                        font-size: 13px;
+                                        vertical-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // TAB 6: SETTINGS & SECURITY
+                if root.active_tab == 6: VerticalLayout {
+                    spacing: 16px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "Settings & Security";
+                                color: Theme.text_primary;
+                                font-size: 24px;
+                                font-weight: 800;
+                            }
+                            Text {
+                                text: "Appearance, cryptographic identity, transport endpoints, and registered feature modules.";
+                                color: Theme.text_secondary;
+                                font-size: 13px;
+                            }
+                        }
+
+                        PillButton {
+                            icon_commands: "M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9";
+                            icon_color: Theme.accent;
+                            text: "Replay Welcome";
+                            clicked => { root.replay_welcome(); }
+                        }
+                    }
+
+                    // Appearance Card
+                    Rectangle {
+                        border-radius: 16px;
+                        background: Theme.bg_card;
+                        border-width: 1px;
+                        border-color: Theme.border_subtle;
+
+                        HorizontalLayout {
+                            padding: 18px;
+                            alignment: space-between;
+
+                            VerticalLayout {
+                                spacing: 4px;
+                                Text {
+                                    text: "Appearance & Accent Theme";
+                                    color: Theme.text_primary;
+                                    font-size: 15px;
+                                    font-weight: 800;
+                                }
+                                Text {
+                                    text: "Switch accent palettes and dark/light surfaces live.";
+                                    color: Theme.text_secondary;
+                                    font-size: 12px;
+                                }
+                            }
+
+                            ThemeSwatchBar {
+                                select_preset(idx) => { root.select_theme_preset(idx); }
+                                toggle_dark => { root.toggle_theme(); }
+                            }
+                        }
+                    }
+
+                    // Identity Card
+                    Rectangle {
+                        border-radius: 16px;
+                        background: Theme.bg_card;
+                        border-width: 1px;
+                        border-color: Theme.border_subtle;
+
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 10px;
+
+                            Text {
+                                text: "Cryptographic Identity";
+                                color: Theme.text_primary;
+                                font-size: 15px;
+                                font-weight: 800;
+                            }
+
+                            KeyValueRow { label: "Device Name"; value: root.local_name + " (" + root.local_device_type + ")"; }
+                            KeyValueRow { label: "Device ID"; value: root.local_device_id; }
+                            KeyValueRow { label: "SHA-256 Fingerprint"; value: root.local_fingerprint_full; }
+                            KeyValueRow { label: "Transport Security"; value: "TLS 1.3 mTLS (Ed25519 + Post-Quantum X25519MLKEM768)"; }
+                        }
+                    }
+
+                    // Runtime Endpoints Card
+                    Rectangle {
+                        border-radius: 16px;
+                        background: Theme.bg_card;
+                        border-width: 1px;
+                        border-color: Theme.border_subtle;
+
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 10px;
+
+                            Text {
+                                text: "Runtime Endpoints";
+                                color: Theme.text_primary;
+                                font-size: 15px;
+                                font-weight: 800;
+                            }
+
+                            KeyValueRow { label: "Daemon Mode"; value: root.embedded_daemon ? "Embedded in-process rustlinkd" : "External rustlinkd"; }
+                            KeyValueRow { label: "TLS TCP Listener"; value: root.local_tcp_addr; }
+                            KeyValueRow { label: "UDP LAN Discovery"; value: root.local_discovery_text; }
+                            KeyValueRow { label: "IPC Unix Socket"; value: root.local_socket_path; }
+                        }
+                    }
+
+                    // Registered Plugins Card
+                    Rectangle {
+                        border-radius: 16px;
+                        background: Theme.bg_card;
+                        border-width: 1px;
+                        border-color: Theme.border_subtle;
+
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 10px;
+
+                            Text {
+                                text: "Registered Feature Plugins";
+                                color: Theme.text_primary;
+                                font-size: 15px;
+                                font-weight: 800;
+                            }
+
+                            for feat in root.features: Rectangle {
+                                border-radius: 12px;
+                                background: Theme.bg_card_secondary;
+                                border-width: 1px;
+                                border-color: Theme.border_subtle;
+
+                                VerticalLayout {
+                                    padding: 12px;
+                                    spacing: 4px;
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+                                        Text {
+                                            text: feat.name;
+                                            color: Theme.text_primary;
+                                            font-size: 14px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                        StatusPill {
+                                            label: feat.capability;
+                                            tone: Theme.accent;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: feat.description;
+                                        color: Theme.text_secondary;
+                                        font-size: 12px;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

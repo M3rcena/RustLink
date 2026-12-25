@@ -1,0 +1,108 @@
+import { Theme } from "./theme.slint";
+import { BrandMark } from "./components.slint";
+
+/// Compact frameless startup splash shown while rustlinkd initializes and
+/// binds its TLS 1.3 + IPC endpoints before opening MainWindow.
+export component SplashWindow inherits Window {
+    title: "RustLink";
+    width: 340px;
+    height: 380px;
+    no-frame: true;
+    background: transparent;
+    default-font-family: "Adwaita Sans";
+
+    in-out property <string> status_text: "Starting local daemon...";
+    in-out property <string> version_text: "v0.1.0";
+    in-out property <float> progress: 0.0;
+    in-out property <bool> show_progress: true;
+
+    Rectangle {
+        background: Theme.bg_card;
+        border-radius: 24px;
+        border-width: 1px;
+        border-color: Theme.btn_top_light_border;
+
+        VerticalLayout {
+            padding: 32px;
+            alignment: center;
+            spacing: 22px;
+
+            HorizontalLayout {
+                alignment: center;
+
+                BrandMark {
+                    size: 78px;
+                }
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+                alignment: center;
+
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 5px;
+
+                    Text {
+                        text: "RUST";
+                        color: Theme.text_primary;
+                        font-size: 21px;
+                        font-weight: 900;
+                        letter-spacing: 1.8px;
+                    }
+
+                    Text {
+                        text: "LINK";
+                        color: Theme.text_gradient;
+                        font-size: 21px;
+                        font-weight: 900;
+                        letter-spacing: 1.8px;
+                    }
+                }
+
+                Text {
+                    text: root.version_text + " · TLS 1.3";
+                    color: Theme.text_muted;
+                    font-size: 11px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+            }
+
+            VerticalLayout {
+                spacing: 10px;
+                alignment: center;
+
+                if root.show_progress: Rectangle {
+                    width: 100%;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.bg_card_secondary;
+                    clip: true;
+
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width * Math.max(0.0, Math.min(1.0, root.progress));
+                        height: 100%;
+                        border-radius: 3px;
+                        background: Theme.logo_gradient;
+                        animate width {
+                            duration: 220ms;
+                            easing: ease-out;
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.status_text;
+                    color: Theme.text_secondary;
+                    font-size: 12px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,1138 @@
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use rustlink_core::{
+    AppPaths, ConfigError, DaemonConfig, DeviceRegistry, EventBus, FeatureContext, FeatureOutcome,
+    FeatureRegistry, LinkEvent, PairingState, PathsError,
+};
+use rustlink_crypto::{
+    CertFingerprint, DeviceIdentity, IdentityError, TrustError, TrustStore,
+    trust::VerificationOutcome,
+};
+use rustlink_ipc::{
+    DaemonStatus, IpcError, IpcRequest, IpcResponse, IpcServer, read_message, write_message,
+};
+use rustlink_protocol::{
+    Capability, DeviceId, DeviceInfo, DiscoveryBeacon, PROTOCOL_VERSION, PacketPayload,
+};
+use rustlink_transport::{
+    DiscoveryError, LanDiscovery, PeerSession, TlsServer, TransportError, connect_tls,
+};
+use serde_json::Value;
+use thiserror::Error;
+use tokio::net::UnixStream;
+use tokio::sync::{Mutex, RwLock, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+
+const SESSION_CHANNEL_CAPACITY: usize = 64;
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+const PING_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Error)]
+pub enum DaemonError {
+    #[error(transparent)]
+    Paths(#[from] PathsError),
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Identity(#[from] IdentityError),
+    #[error(transparent)]
+    Trust(#[from] TrustError),
+    #[error(transparent)]
+    Transport(#[from] TransportError),
+    #[error(transparent)]
+    Discovery(#[from] DiscoveryError),
+    #[error(transparent)]
+    Ipc(#[from] IpcError),
+}
+
+#[derive(Debug)]
+struct PongOutcome {
+    rtt_ms: u64,
+    message: Option<String>,
+}
+
+type PendingPingMap = Arc<Mutex<HashMap<u64, (Instant, oneshot::Sender<PongOutcome>)>>>;
+
+#[derive(Debug)]
+struct ActiveSession {
+    tx: mpsc::Sender<PacketPayload>,
+    peer_info: DeviceInfo,
+    peer_fingerprint: CertFingerprint,
+    trusted: Arc<AtomicBool>,
+    pending_pings: PendingPingMap,
+}
+
+/// Shared state accessible to transport, discovery, and IPC tasks.
+#[derive(Debug)]
+struct DaemonState {
+    config: DaemonConfig,
+    identity: Arc<DeviceIdentity>,
+    trust_store: TrustStore,
+    devices: DeviceRegistry,
+    features: FeatureRegistry,
+    event_bus: EventBus,
+    sessions: RwLock<HashMap<DeviceId, Arc<ActiveSession>>>,
+    tcp_addr: SocketAddr,
+    discovery_port: Option<u16>,
+    ping_nonce: AtomicU64,
+}
+
+impl DaemonState {
+    fn local_device_info(&self) -> DeviceInfo {
+        DeviceInfo::new(
+            self.identity.device_id(),
+            &self.config.device_name,
+            self.config.device_type,
+            self.tcp_addr.port(),
+            self.features.advertised_capabilities(),
+        )
+    }
+
+    fn status(&self) -> DaemonStatus {
+        let connected_peers = self.sessions.try_read().map_or(0, |guard| guard.len());
+        let trusted_peers = self.trust_store.list().map_or(0, |list| list.len());
+
+        DaemonStatus {
+            device_id: self.identity.device_id(),
+            device_name: self.config.device_name.clone(),
+            device_type: self.config.device_type,
+            fingerprint: self.identity.fingerprint(),
+            tcp_addr: self.tcp_addr,
+            discovery_port: self.discovery_port,
+            protocol_version: PROTOCOL_VERSION,
+            features: self.features.list_metadata(),
+            connected_peers,
+            trusted_peers,
+        }
+    }
+
+    async fn get_session(&self, device_id: &DeviceId) -> Option<Arc<ActiveSession>> {
+        let guard = self.sessions.read().await;
+        guard.get(device_id).cloned()
+    }
+
+    async fn exchange_hello(
+        &self,
+        session: &mut PeerSession,
+    ) -> Result<(DeviceInfo, bool), String> {
+        let peer_fp = session.peer_fingerprint();
+        session
+            .send(PacketPayload::Hello {
+                device: self.local_device_info(),
+            })
+            .await
+            .map_err(|err| format!("failed to send hello: {err}"))?;
+
+        let hello_env = timeout(HELLO_TIMEOUT, session.recv())
+            .await
+            .map_err(|_| "timed out waiting for peer hello".to_owned())?
+            .map_err(|err| format!("error reading peer hello: {err}"))?
+            .ok_or_else(|| "peer closed connection before hello".to_owned())?;
+
+        let PacketPayload::Hello { device: peer_info } = hello_env.payload else {
+            return Err("expected Hello as first wire packet".to_owned());
+        };
+
+        if peer_info.id == self.identity.device_id() {
+            return Err("refusing loopback connection to self".to_owned());
+        }
+
+        let trusted = match self.trust_store.verify_peer(&peer_info.id, peer_fp) {
+            Ok(VerificationOutcome::Trusted) => true,
+            Ok(VerificationOutcome::Unknown) => false,
+            Ok(VerificationOutcome::FingerprintMismatch { expected }) => {
+                tracing::warn!(
+                    device_id = %peer_info.id,
+                    expected = %expected.short_display(),
+                    presented = %peer_fp.short_display(),
+                    "REJECTED peer with mismatched certificate fingerprint"
+                );
+                let _ = session
+                    .send(PacketPayload::Disconnect {
+                        reason: Some("certificate fingerprint mismatch".to_owned()),
+                    })
+                    .await;
+                return Err("certificate fingerprint mismatch for paired device".to_owned());
+            }
+            Err(err) => return Err(format!("trust store verification failed: {err}")),
+        };
+
+        Ok((peer_info, trusted))
+    }
+
+    async fn register_session(
+        self: &Arc<Self>,
+        mut session: PeerSession,
+    ) -> Result<Arc<ActiveSession>, String> {
+        let peer_addr = session.peer_addr();
+        let peer_fp = session.peer_fingerprint();
+        let (peer_info, trusted) = self.exchange_hello(&mut session).await?;
+
+        let (mut writer, mut reader) = session.into_split();
+        let (tx, mut rx) = mpsc::channel::<PacketPayload>(SESSION_CHANNEL_CAPACITY);
+
+        let active = Arc::new(ActiveSession {
+            tx,
+            peer_info: peer_info.clone(),
+            peer_fingerprint: peer_fp,
+            trusted: Arc::new(AtomicBool::new(trusted)),
+            pending_pings: Arc::new(Mutex::new(HashMap::new())),
+        });
+
+        self.sessions
+            .write()
+            .await
+            .insert(peer_info.id, Arc::clone(&active));
+
+        self.devices
+            .mark_connected(&peer_info, peer_addr, peer_fp, trusted);
+        self.event_bus.publish(LinkEvent::DeviceConnected {
+            device_id: peer_info.id,
+            name: peer_info.name.clone(),
+            address: peer_addr,
+            trusted,
+        });
+
+        tracing::info!(
+            device_id = %peer_info.id,
+            name = %peer_info.name,
+            %peer_addr,
+            trusted,
+            "peer TLS 1.3 session established"
+        );
+
+        let peer_id = peer_info.id;
+        let writer_task = tokio::spawn(async move {
+            while let Some(payload) = rx.recv().await {
+                if let Err(err) = writer.send(payload).await {
+                    tracing::debug!(%peer_id, %err, "peer session write ended");
+                    break;
+                }
+            }
+            let _ = writer.close().await;
+        });
+
+        let hb_secs = self.config.heartbeat_interval_secs.max(5);
+        let hb_tx = active.tx.clone();
+        let hb_task = tokio::spawn(async move {
+            let mut seq = 0u64;
+            let mut interval = tokio::time::interval(Duration::from_secs(hb_secs));
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                seq = seq.saturating_add(1);
+                if hb_tx.send(PacketPayload::Heartbeat { seq }).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let state = Arc::clone(self);
+        let session_ref = Arc::clone(&active);
+        tokio::spawn(async move {
+            let mut disconnect_reason = None;
+            loop {
+                match reader.recv().await {
+                    Ok(Some(env)) => {
+                        if let Some(reason) = state
+                            .handle_incoming_payload(&session_ref, env.payload)
+                            .await
+                        {
+                            disconnect_reason = Some(reason);
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        tracing::debug!(%peer_id, %err, "peer session read error");
+                        disconnect_reason = Some(err.to_string());
+                        break;
+                    }
+                }
+            }
+
+            hb_task.abort();
+            writer_task.abort();
+            state
+                .cleanup_session(peer_id, &session_ref, disconnect_reason)
+                .await;
+        });
+
+        Ok(active)
+    }
+
+    async fn cleanup_session(
+        &self,
+        peer_id: DeviceId,
+        session_ref: &Arc<ActiveSession>,
+        disconnect_reason: Option<String>,
+    ) {
+        // Release the write lock before updating the device registry or emitting
+        // events so callbacks never contend with session lookup readers.
+        let mut sessions = self.sessions.write().await;
+        if let Some(current) = sessions.get(&peer_id)
+            && Arc::ptr_eq(current, session_ref)
+        {
+            sessions.remove(&peer_id);
+            drop(sessions);
+            self.devices.mark_disconnected(&peer_id);
+            self.event_bus.publish(LinkEvent::DeviceDisconnected {
+                device_id: peer_id,
+                reason: disconnect_reason,
+            });
+            tracing::info!(%peer_id, "peer session closed");
+        }
+    }
+
+    /// Processes one wire packet. Returns `Some(reason)` if the session should terminate.
+    async fn handle_incoming_payload(
+        self: &Arc<Self>,
+        session: &Arc<ActiveSession>,
+        payload: PacketPayload,
+    ) -> Option<String> {
+        let peer_id = session.peer_info.id;
+        let is_trusted = session.trusted.load(Ordering::Acquire);
+
+        match payload {
+            PacketPayload::Hello { .. } | PacketPayload::Heartbeat { .. } => None,
+            PacketPayload::Disconnect { reason } => {
+                Some(reason.unwrap_or_else(|| "peer disconnected".to_owned()))
+            }
+            PacketPayload::PairRequest { device } => {
+                self.on_pair_request(session, device);
+                None
+            }
+            PacketPayload::PairResponse { accepted, reason } => {
+                self.on_pair_response(session, accepted, reason.as_deref());
+                None
+            }
+            PacketPayload::Unpair { reason } => {
+                let _ = self.trust_store.revoke_peer(&peer_id);
+                session.trusted.store(false, Ordering::Release);
+                self.devices
+                    .set_pairing_state(&peer_id, PairingState::Unpaired);
+                self.event_bus
+                    .publish(LinkEvent::DeviceUnpaired { device_id: peer_id });
+                tracing::info!(%peer_id, ?reason, "peer revoked pairing");
+                None
+            }
+            PacketPayload::Ping { nonce, message } => {
+                self.on_ping(session, is_trusted, nonce, message).await;
+                None
+            }
+            PacketPayload::Pong { nonce, message } => {
+                self.on_pong(session, is_trusted, nonce, message).await;
+                None
+            }
+            PacketPayload::Feature {
+                capability,
+                action,
+                body,
+            } => {
+                self.on_feature_packet(session, is_trusted, capability, action, body)
+                    .await;
+                None
+            }
+        }
+    }
+
+    fn on_pair_request(&self, session: &Arc<ActiveSession>, device: DeviceInfo) {
+        let peer_id = session.peer_info.id;
+        let code = self
+            .identity
+            .fingerprint()
+            .pairing_code(&session.peer_fingerprint)
+            .to_string();
+        self.devices.set_pairing_state(
+            &peer_id,
+            PairingState::PendingIncoming {
+                pairing_code: code.clone(),
+            },
+        );
+        self.event_bus.publish(LinkEvent::PairingRequested {
+            device_id: peer_id,
+            name: device.name,
+            pairing_code: code.clone(),
+            incoming: true,
+        });
+        tracing::info!(%peer_id, pairing_code = %code, "incoming pairing request received");
+    }
+
+    fn on_pair_response(&self, session: &Arc<ActiveSession>, accepted: bool, reason: Option<&str>) {
+        let peer_id = session.peer_info.id;
+        let pending = self
+            .devices
+            .get(&peer_id)
+            .is_some_and(|rec| matches!(rec.pairing, PairingState::PendingOutgoing { .. }));
+        if !pending {
+            tracing::warn!(%peer_id, "ignoring unexpected PairResponse");
+            return;
+        }
+
+        if accepted {
+            if let Err(err) = self.trust_store.trust_peer(
+                peer_id,
+                &session.peer_info.name,
+                session.peer_fingerprint,
+            ) {
+                tracing::error!(%peer_id, %err, "failed to persist trusted peer");
+                return;
+            }
+            session.trusted.store(true, Ordering::Release);
+            self.devices
+                .set_pairing_state(&peer_id, PairingState::Paired);
+            tracing::info!(%peer_id, "pairing accepted and certificate pinned");
+        } else {
+            self.devices
+                .set_pairing_state(&peer_id, PairingState::Unpaired);
+            tracing::info!(%peer_id, ?reason, "pairing rejected by remote peer");
+        }
+
+        self.event_bus.publish(LinkEvent::PairingCompleted {
+            device_id: peer_id,
+            name: session.peer_info.name.clone(),
+            accepted,
+        });
+    }
+
+    async fn on_ping(
+        &self,
+        session: &Arc<ActiveSession>,
+        is_trusted: bool,
+        nonce: u64,
+        message: Option<String>,
+    ) {
+        let peer_id = session.peer_info.id;
+        if !is_trusted {
+            tracing::warn!(%peer_id, "rejected Ping from untrusted peer");
+            return;
+        }
+        self.event_bus.publish(LinkEvent::PingReceived {
+            device_id: peer_id,
+            nonce,
+            message: message.clone(),
+        });
+        let _ = session
+            .tx
+            .send(PacketPayload::Pong { nonce, message })
+            .await;
+    }
+
+    async fn on_pong(
+        &self,
+        session: &Arc<ActiveSession>,
+        is_trusted: bool,
+        nonce: u64,
+        message: Option<String>,
+    ) {
+        let peer_id = session.peer_info.id;
+        if !is_trusted {
+            tracing::warn!(%peer_id, "rejected Pong from untrusted peer");
+            return;
+        }
+        let rtt_ms = {
+            let mut pending = session.pending_pings.lock().await;
+            pending.remove(&nonce).map(|(started, waiter)| {
+                let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let _ = waiter.send(PongOutcome {
+                    rtt_ms: elapsed,
+                    message: message.clone(),
+                });
+                elapsed
+            })
+        };
+        if let Some(rtt) = rtt_ms {
+            self.devices.record_rtt(&peer_id, rtt);
+        }
+        self.event_bus.publish(LinkEvent::PongReceived {
+            device_id: peer_id,
+            nonce,
+            rtt_ms,
+            message,
+        });
+    }
+
+    async fn on_feature_packet(
+        &self,
+        session: &Arc<ActiveSession>,
+        is_trusted: bool,
+        capability: Capability,
+        action: String,
+        body: Value,
+    ) {
+        let peer_id = session.peer_info.id;
+        if !is_trusted {
+            tracing::warn!(%peer_id, %capability, "rejected Feature packet from untrusted peer");
+            return;
+        }
+        let ctx = FeatureContext::new(self.identity.device_id(), self.event_bus.clone());
+        match self
+            .features
+            .dispatch(&ctx, peer_id, &capability, &action, &body)
+            .await
+        {
+            Ok(Some(FeatureOutcome::Reply(reply))) => {
+                let _ = session.tx.send(reply).await;
+            }
+            Ok(Some(FeatureOutcome::Handled)) => {}
+            Ok(None) => {
+                tracing::debug!(%peer_id, %capability, "received packet for unregistered capability");
+            }
+            Err(err) => {
+                tracing::warn!(%peer_id, %capability, %action, %err, "feature handler failed");
+            }
+        }
+    }
+
+    /// Ensures an active TLS 1.3 session exists for `device_id`, dialing its
+    /// discovered address if needed.
+    async fn ensure_session(
+        self: &Arc<Self>,
+        device_id: DeviceId,
+    ) -> Result<Arc<ActiveSession>, String> {
+        if let Some(existing) = self.get_session(&device_id).await {
+            return Ok(existing);
+        }
+
+        let addr = self
+            .devices
+            .get(&device_id)
+            .and_then(|rec| rec.address)
+            .ok_or_else(|| {
+                format!("device {device_id} is not connected and has no known address")
+            })?;
+
+        let tls = connect_tls(addr, &self.identity)
+            .await
+            .map_err(|err| format!("failed to connect to {addr}: {err}"))?;
+        let session = self.register_session(tls).await?;
+        if session.peer_info.id != device_id {
+            return Err(format!(
+                "address {addr} answered as device {}, expected {device_id}",
+                session.peer_info.id
+            ));
+        }
+        Ok(session)
+    }
+
+    async fn handle_ipc_request(self: &Arc<Self>, req: IpcRequest) -> IpcResponse {
+        match req {
+            IpcRequest::Status => IpcResponse::Status(self.status()),
+            IpcRequest::ListDevices => IpcResponse::Devices(self.devices.list()),
+            IpcRequest::Connect { address } => self.ipc_connect(address).await,
+            IpcRequest::Pair { device_id } => self.ipc_pair(device_id).await,
+            IpcRequest::AcceptPair { device_id } => self.ipc_accept_pair(device_id).await,
+            IpcRequest::RejectPair { device_id, reason } => {
+                self.ipc_reject_pair(device_id, reason).await
+            }
+            IpcRequest::Unpair { device_id } => self.ipc_unpair(device_id).await,
+            IpcRequest::Ping { device_id, message } => self.ipc_ping(device_id, message).await,
+            IpcRequest::FeatureAction {
+                device_id,
+                capability,
+                action,
+                body,
+            } => {
+                self.send_feature_action(device_id, capability, action, body)
+                    .await
+            }
+            IpcRequest::SubscribeEvents => IpcResponse::Subscribed,
+        }
+    }
+
+    async fn ipc_connect(self: &Arc<Self>, address: SocketAddr) -> IpcResponse {
+        match connect_tls(address, &self.identity).await {
+            Ok(tls) => match self.register_session(tls).await {
+                Ok(session) => IpcResponse::Connected {
+                    device_id: session.peer_info.id,
+                    name: session.peer_info.name.clone(),
+                    trusted: session.trusted.load(Ordering::Acquire),
+                },
+                Err(msg) => error_resp("handshake_failed", msg),
+            },
+            Err(err) => error_resp("connect_failed", err.to_string()),
+        }
+    }
+
+    async fn ipc_pair(self: &Arc<Self>, device_id: DeviceId) -> IpcResponse {
+        let session = match self.ensure_session(device_id).await {
+            Ok(s) => s,
+            Err(msg) => return error_resp("not_reachable", msg),
+        };
+
+        if session.trusted.load(Ordering::Acquire) {
+            return error_resp("already_paired", "device is already paired");
+        }
+
+        let code = self
+            .identity
+            .fingerprint()
+            .pairing_code(&session.peer_fingerprint)
+            .to_string();
+
+        self.devices.set_pairing_state(
+            &device_id,
+            PairingState::PendingOutgoing {
+                pairing_code: code.clone(),
+            },
+        );
+
+        if let Err(err) = session
+            .tx
+            .send(PacketPayload::PairRequest {
+                device: self.local_device_info(),
+            })
+            .await
+        {
+            return error_resp("send_failed", err.to_string());
+        }
+
+        self.event_bus.publish(LinkEvent::PairingRequested {
+            device_id,
+            name: session.peer_info.name.clone(),
+            pairing_code: code.clone(),
+            incoming: false,
+        });
+
+        IpcResponse::PairingStarted {
+            device_id,
+            pairing_code: code,
+        }
+    }
+
+    async fn ipc_accept_pair(&self, device_id: DeviceId) -> IpcResponse {
+        let Some(session) = self.get_session(&device_id).await else {
+            return error_resp("not_connected", "device is not currently connected");
+        };
+
+        let is_pending = self
+            .devices
+            .get(&device_id)
+            .is_some_and(|r| matches!(r.pairing, PairingState::PendingIncoming { .. }));
+        if !is_pending {
+            return error_resp(
+                "no_pending_request",
+                "no incoming pairing request pending for this device",
+            );
+        }
+
+        if let Err(err) = self.trust_store.trust_peer(
+            device_id,
+            &session.peer_info.name,
+            session.peer_fingerprint,
+        ) {
+            return error_resp("trust_store_error", err.to_string());
+        }
+
+        session.trusted.store(true, Ordering::Release);
+        self.devices
+            .set_pairing_state(&device_id, PairingState::Paired);
+
+        if let Err(err) = session
+            .tx
+            .send(PacketPayload::PairResponse {
+                accepted: true,
+                reason: None,
+            })
+            .await
+        {
+            return error_resp("send_failed", err.to_string());
+        }
+
+        self.event_bus.publish(LinkEvent::PairingCompleted {
+            device_id,
+            name: session.peer_info.name.clone(),
+            accepted: true,
+        });
+
+        IpcResponse::Ok {
+            message: format!("paired with {} ({device_id})", session.peer_info.name),
+        }
+    }
+
+    async fn ipc_reject_pair(&self, device_id: DeviceId, reason: Option<String>) -> IpcResponse {
+        let session = self.get_session(&device_id).await;
+        self.devices
+            .set_pairing_state(&device_id, PairingState::Unpaired);
+
+        if let Some(session) = session {
+            let _ = session
+                .tx
+                .send(PacketPayload::PairResponse {
+                    accepted: false,
+                    reason,
+                })
+                .await;
+            self.event_bus.publish(LinkEvent::PairingCompleted {
+                device_id,
+                name: session.peer_info.name.clone(),
+                accepted: false,
+            });
+        }
+
+        IpcResponse::Ok {
+            message: format!("rejected pairing request from {device_id}"),
+        }
+    }
+
+    async fn ipc_unpair(&self, device_id: DeviceId) -> IpcResponse {
+        let revoked = match self.trust_store.revoke_peer(&device_id) {
+            Ok(v) => v,
+            Err(err) => return error_resp("trust_store_error", err.to_string()),
+        };
+
+        if let Some(session) = self.get_session(&device_id).await {
+            session.trusted.store(false, Ordering::Release);
+            let _ = session
+                .tx
+                .send(PacketPayload::Unpair {
+                    reason: Some("unpaired by user".to_owned()),
+                })
+                .await;
+        }
+
+        self.devices
+            .set_pairing_state(&device_id, PairingState::Unpaired);
+        self.event_bus
+            .publish(LinkEvent::DeviceUnpaired { device_id });
+
+        if revoked {
+            IpcResponse::Ok {
+                message: format!("unpaired device {device_id}"),
+            }
+        } else {
+            error_resp("not_paired", "device was not paired")
+        }
+    }
+
+    async fn ipc_ping(
+        self: &Arc<Self>,
+        device_id: DeviceId,
+        message: Option<String>,
+    ) -> IpcResponse {
+        let session = match self.ensure_session(device_id).await {
+            Ok(s) => s,
+            Err(msg) => return error_resp("not_reachable", msg),
+        };
+
+        if !session.trusted.load(Ordering::Acquire) {
+            return error_resp(
+                "not_paired",
+                "device must be paired before sending ping or feature packets",
+            );
+        }
+
+        let nonce = self.ping_nonce.fetch_add(1, Ordering::Relaxed) + 1;
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut pending = session.pending_pings.lock().await;
+            pending.insert(nonce, (Instant::now(), tx));
+        }
+
+        if let Err(err) = session
+            .tx
+            .send(PacketPayload::Ping { nonce, message })
+            .await
+        {
+            session.pending_pings.lock().await.remove(&nonce);
+            return error_resp("send_failed", err.to_string());
+        }
+
+        match timeout(PING_TIMEOUT, rx).await {
+            Ok(Ok(outcome)) => IpcResponse::Pong {
+                device_id,
+                rtt_ms: outcome.rtt_ms,
+                message: outcome.message,
+            },
+            Ok(Err(_)) => error_resp("disconnected", "peer disconnected before replying"),
+            Err(_) => {
+                session.pending_pings.lock().await.remove(&nonce);
+                error_resp("timeout", "ping timed out waiting for pong")
+            }
+        }
+    }
+
+    async fn send_feature_action(
+        self: &Arc<Self>,
+        device_id: DeviceId,
+        capability: Capability,
+        action: String,
+        body: Value,
+    ) -> IpcResponse {
+        let session = match self.ensure_session(device_id).await {
+            Ok(s) => s,
+            Err(msg) => return error_resp("not_reachable", msg),
+        };
+
+        if !session.trusted.load(Ordering::Acquire) {
+            return error_resp(
+                "not_paired",
+                "device must be paired before invoking features",
+            );
+        }
+
+        if let Err(err) = session
+            .tx
+            .send(PacketPayload::Feature {
+                capability: capability.clone(),
+                action: action.clone(),
+                body,
+            })
+            .await
+        {
+            return error_resp("send_failed", err.to_string());
+        }
+
+        IpcResponse::Ok {
+            message: format!("dispatched {capability}:{action} to {device_id}"),
+        }
+    }
+}
+
+fn error_resp(code: &str, message: impl Into<String>) -> IpcResponse {
+    IpcResponse::Error {
+        code: code.to_owned(),
+        message: message.into(),
+    }
+}
+
+/// Handle controlling a running [`DaemonRuntime`].
+#[derive(Debug)]
+pub struct DaemonHandle {
+    shutdown_tx: watch::Sender<bool>,
+    tasks: Vec<JoinHandle<()>>,
+    tcp_addr: SocketAddr,
+    discovery_port: Option<u16>,
+    socket_path: PathBuf,
+    device_id: DeviceId,
+    fingerprint: CertFingerprint,
+}
+
+impl DaemonHandle {
+    /// Bound TLS 1.3 TCP address.
+    pub const fn tcp_addr(&self) -> SocketAddr {
+        self.tcp_addr
+    }
+
+    /// Bound UDP discovery port, if enabled.
+    pub const fn discovery_port(&self) -> Option<u16> {
+        self.discovery_port
+    }
+
+    /// Bound IPC Unix socket path.
+    pub fn socket_path(&self) -> &std::path::Path {
+        &self.socket_path
+    }
+
+    /// Local daemon device ID.
+    pub const fn device_id(&self) -> DeviceId {
+        self.device_id
+    }
+
+    /// Local daemon TLS certificate fingerprint.
+    pub const fn fingerprint(&self) -> CertFingerprint {
+        self.fingerprint
+    }
+
+    /// Signals graceful shutdown and waits for background daemon tasks to terminate.
+    pub async fn shutdown(self) {
+        let _ = self.shutdown_tx.send(true);
+        for task in self.tasks {
+            let _ = task.await;
+        }
+    }
+}
+
+/// Entrypoint for booting a RustLink daemon instance.
+#[derive(Debug)]
+pub struct DaemonRuntime;
+
+impl DaemonRuntime {
+    /// Starts all daemon subsystems (identity, trust store, TLS 1.3 listener,
+    /// optional LAN discovery, and local IPC server).
+    pub async fn start(
+        paths: AppPaths,
+        config: DaemonConfig,
+        features: FeatureRegistry,
+    ) -> Result<DaemonHandle, DaemonError> {
+        paths.ensure_dirs()?;
+
+        let identity = Arc::new(DeviceIdentity::load_or_generate(&paths.identity_dir())?);
+        let trust_store = TrustStore::open(paths.trust_store_file())?;
+        let devices = DeviceRegistry::new();
+        devices.seed_trusted(trust_store.list()?);
+
+        let bind_addr = SocketAddr::new(config.listen_addr, config.tcp_port);
+        let tls_server = TlsServer::bind(bind_addr, &identity).await?;
+        let tcp_addr = tls_server.local_addr()?;
+
+        let discovery = if config.discovery_enabled {
+            match LanDiscovery::bind(config.discovery_port, identity.device_id()) {
+                Ok(disc) => Some(Arc::new(disc)),
+                Err(err) => {
+                    tracing::warn!(
+                        port = config.discovery_port,
+                        %err,
+                        "UDP discovery bind failed; continuing without LAN discovery"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let discovery_port = discovery.as_ref().map(|d| d.port());
+
+        let ipc_server = IpcServer::bind(&paths.socket_path)?;
+
+        let state = Arc::new(DaemonState {
+            config,
+            identity: Arc::clone(&identity),
+            trust_store,
+            devices,
+            features,
+            event_bus: EventBus::default(),
+            sessions: RwLock::new(HashMap::new()),
+            tcp_addr,
+            discovery_port,
+            ping_nonce: AtomicU64::new(0),
+        });
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let mut tasks = Vec::new();
+
+        tasks.push(spawn_tls_accept_loop(
+            tls_server,
+            Arc::clone(&state),
+            shutdown_rx.clone(),
+        ));
+
+        tasks.push(spawn_ipc_loop(
+            ipc_server,
+            Arc::clone(&state),
+            shutdown_rx.clone(),
+        ));
+
+        if let Some(disc) = discovery {
+            tasks.push(spawn_discovery_recv_loop(
+                Arc::clone(&disc),
+                Arc::clone(&state),
+                shutdown_rx.clone(),
+            ));
+            tasks.push(spawn_discovery_broadcast_loop(
+                disc,
+                Arc::clone(&state),
+                shutdown_rx,
+            ));
+        }
+
+        tracing::info!(
+            device_id = %identity.device_id(),
+            fingerprint = %identity.fingerprint().short_display(),
+            %tcp_addr,
+            ?discovery_port,
+            socket = %paths.socket_path.display(),
+            "rustlinkd started"
+        );
+
+        Ok(DaemonHandle {
+            shutdown_tx,
+            tasks,
+            tcp_addr,
+            discovery_port,
+            socket_path: paths.socket_path,
+            device_id: identity.device_id(),
+            fingerprint: identity.fingerprint(),
+        })
+    }
+}
+
+fn spawn_tls_accept_loop(
+    server: TlsServer,
+    state: Arc<DaemonState>,
+    mut shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                }
+                accepted = server.accept() => {
+                    match accepted {
+                        Ok(session) => {
+                            let state = Arc::clone(&state);
+                            tokio::spawn(async move {
+                                if let Err(msg) = state.register_session(session).await {
+                                    tracing::warn!(%msg, "incoming peer session rejected");
+                                }
+                            });
+                        }
+                        Err(err) => {
+                            tracing::debug!(%err, "TLS accept error");
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn spawn_ipc_loop(
+    server: IpcServer,
+    state: Arc<DaemonState>,
+    mut shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                }
+                accepted = server.accept() => {
+                    match accepted {
+                        Ok(stream) => {
+                            let state = Arc::clone(&state);
+                            let shutdown_client = shutdown.clone();
+                            tokio::spawn(async move {
+                                handle_ipc_client(stream, state, shutdown_client).await;
+                            });
+                        }
+                        Err(err) => {
+                            tracing::debug!(%err, "IPC accept error");
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+async fn handle_ipc_client(
+    mut stream: UnixStream,
+    state: Arc<DaemonState>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    while let Ok(Some(req)) = read_message::<_, IpcRequest>(&mut stream).await {
+        if matches!(req, IpcRequest::SubscribeEvents) {
+            if write_message(&mut stream, &IpcResponse::Subscribed)
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let mut rx = state.event_bus.subscribe();
+            loop {
+                tokio::select! {
+                    _ = shutdown.changed() => {
+                        if *shutdown.borrow() {
+                            return;
+                        }
+                    }
+                    event = rx.recv() => {
+                        match event {
+                            Ok(ev) => {
+                                if write_message(&mut stream, &IpcResponse::Event(ev)).await.is_err() {
+                                    return;
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                                tracing::debug!(skipped, "IPC event subscriber lagged");
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                        }
+                    }
+                }
+            }
+        }
+
+        let resp = state.handle_ipc_request(req).await;
+        if write_message(&mut stream, &resp).await.is_err() {
+            return;
+        }
+    }
+}
+
+fn spawn_discovery_recv_loop(
+    discovery: Arc<LanDiscovery>,
+    state: Arc<DaemonState>,
+    mut shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                }
+                received = discovery.recv_peer() => {
+                    match received {
+                        Ok(peer) => {
+                            let fp = CertFingerprint::from_str(&peer.beacon.cert_fingerprint).ok();
+                            let fp_short = fp.map_or_else(
+                                || "unknown".to_owned(),
+                                |f| f.short_display(),
+                            );
+                            state.devices.record_discovery(
+                                &peer.beacon.device,
+                                peer.tcp_addr,
+                                fp,
+                            );
+                            state.event_bus.publish(LinkEvent::DeviceDiscovered {
+                                device_id: peer.beacon.device.id,
+                                name: peer.beacon.device.name,
+                                device_type: peer.beacon.device.device_type,
+                                address: peer.tcp_addr,
+                                fingerprint_short: fp_short,
+                            });
+                        }
+                        Err(err) => {
+                            tracing::debug!(%err, "discovery recv error");
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn spawn_discovery_broadcast_loop(
+    discovery: Arc<LanDiscovery>,
+    state: Arc<DaemonState>,
+    mut shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let secs = state.config.discovery_interval_secs.max(2);
+        let mut interval = tokio::time::interval(Duration::from_secs(secs));
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                }
+                _ = interval.tick() => {
+                    let beacon = DiscoveryBeacon::new(
+                        state.local_device_info(),
+                        state.identity.fingerprint().to_hex(),
+                    );
+                    if let Err(err) = discovery.broadcast(&beacon).await {
+                        tracing::debug!(%err, "UDP discovery broadcast skipped");
+                    }
+                }
+            }
+        }
+    })
+}

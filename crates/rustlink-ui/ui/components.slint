@@ -1,0 +1,451 @@
+import { Theme } from "./theme.slint";
+
+export component SvgIcon {
+    in property <string> commands: "";
+    in property <color> stroke_color: #ffffff;
+    in property <length> stroke_width: 2px;
+    in property <color> fill_color: transparent;
+    in property <length> size: 18px;
+    in property <float> viewbox_width: 24;
+    in property <float> viewbox_height: 24;
+
+    width: root.size;
+    height: root.size;
+
+    Path {
+        x: 0px;
+        y: 0px;
+        width: root.size;
+        height: root.size;
+        commands: root.commands;
+        stroke: root.stroke_color;
+        stroke-width: root.stroke_width;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        fill: root.fill_color;
+        viewbox-width: root.viewbox_width;
+        viewbox-height: root.viewbox_height;
+    }
+}
+
+/// RustLink geometric vector mark: interlocking encrypted link loops with radial glow.
+export component BrandMark {
+    in property <length> size: 64px;
+    width: root.size;
+    height: root.size;
+
+    Rectangle {
+        x: -root.size * 0.18;
+        y: -root.size * 0.18;
+        width: root.size * 1.36;
+        height: root.size * 1.36;
+        border-radius: self.width / 2;
+        background: @radial-gradient(circle, Theme.accent_glow 0%, transparent 70%);
+    }
+
+    // Orbiting telemetry particles around the link emblem.
+    Path {
+        width: root.size;
+        height: root.size;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        fill: Theme.logo_gradient;
+        commands: "M 50 7 A 2.2 2.2 0 1 0 50 11.4 A 2.2 2.2 0 1 0 50 7 Z " +
+            "M 84 22 A 2 2 0 1 0 84 26 A 2 2 0 1 0 84 22 Z " +
+            "M 91 52 A 2.5 2.5 0 1 0 91 57 A 2.5 2.5 0 1 0 91 52 Z " +
+            "M 76 82 A 2 2 0 1 0 76 86 A 2 2 0 1 0 76 82 Z " +
+            "M 19 77 A 2.4 2.4 0 1 0 19 81.8 A 2.4 2.4 0 1 0 19 77 Z " +
+            "M 11 42 A 2 2 0 1 0 11 46 A 2 2 0 1 0 11 42 Z " +
+            "M 26 16 A 1.8 1.8 0 1 0 26 19.6 A 1.8 1.8 0 1 0 26 16 Z";
+    }
+
+    // Interlocking geometric link rings rendered with the active theme gradient.
+    Path {
+        width: root.size;
+        height: root.size;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: Theme.logo_gradient;
+        stroke-width: root.size * 0.088;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M 44 62 L 34 62 A 14 14 0 0 1 34 34 L 47 34 A 14 14 0 0 1 60 44 " +
+            "M 56 38 L 66 38 A 14 14 0 0 1 66 66 L 53 66 A 14 14 0 0 1 40 56";
+    }
+}
+
+export component BrandLogo {
+    in property <length> mark_size: 40px;
+    in property <length> font_size: 16px;
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: center;
+
+        VerticalLayout {
+            alignment: center;
+            BrandMark {
+                size: root.mark_size;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 4px;
+
+                Text {
+                    text: "RUST";
+                    font-size: root.font_size;
+                    font-weight: 900;
+                    letter-spacing: 1.5px;
+                    color: Theme.text_primary;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: "LINK";
+                    font-size: root.font_size;
+                    font-weight: 900;
+                    letter-spacing: 1.5px;
+                    color: Theme.text_gradient;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+export component PrimaryGradientButton {
+    in property <string> text: "";
+    in property <string> icon_commands: "";
+    in property <bool> enabled: true;
+    in property <length> btn_height: 46px;
+    callback clicked();
+
+    height: root.btn_height;
+
+    Rectangle {
+        border-radius: 14px;
+        background: !root.enabled
+            ? (Theme.is_dark ? #ffffff12 : #cbd5e1)
+            : (touch.has-hover ? Theme.btn_bg_hover : Theme.btn_bg);
+        border-width: 1px;
+        border-color: root.enabled ? Theme.btn_top_light_border : #ffffff18;
+        drop-shadow-blur: touch.has-hover && root.enabled ? 20px : 12px;
+        drop-shadow-color: root.enabled ? Theme.accent_glow : transparent;
+        drop-shadow-offset-y: 4px;
+        animate background { duration: 150ms; }
+
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => { root.clicked(); }
+        }
+
+        HorizontalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            alignment: center;
+            spacing: 8px;
+
+            if root.icon_commands != "": VerticalLayout {
+                alignment: center;
+                SvgIcon {
+                    commands: root.icon_commands;
+                    size: 16px;
+                    stroke_color: #ffffff;
+                }
+            }
+
+            Text {
+                text: root.text;
+                color: #ffffff;
+                font-size: 13px;
+                font-weight: 800;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component SecondaryButton {
+    in property <string> text: "";
+    in property <string> icon_commands: "";
+    in property <bool> enabled: true;
+    in property <bool> danger: false;
+    in property <length> btn_height: 44px;
+    callback clicked();
+
+    height: root.btn_height;
+
+    Rectangle {
+        border-radius: 14px;
+        background: !root.enabled
+            ? (Theme.is_dark ? #161826 : #f1f5f9)
+            : (root.danger
+                ? (touch.has-hover ? #dc2626 : #ef444424)
+                : (touch.has-hover ? Theme.bg_card_hover : Theme.bg_card_secondary));
+        border-width: 1px;
+        border-color: root.danger
+            ? #ef444466
+            : (touch.has-hover && root.enabled ? Theme.border_hover : Theme.border_subtle);
+        animate background, border-color { duration: 150ms; }
+
+        touch := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => { root.clicked(); }
+        }
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            alignment: center;
+            spacing: 8px;
+
+            if root.icon_commands != "": VerticalLayout {
+                alignment: center;
+                SvgIcon {
+                    commands: root.icon_commands;
+                    stroke_color: root.danger
+                        ? (touch.has-hover ? #ffffff : #f87171)
+                        : (root.enabled ? Theme.text_primary : Theme.text_muted);
+                    size: 15px;
+                }
+            }
+
+            Text {
+                text: root.text;
+                color: root.danger
+                    ? (touch.has-hover ? #ffffff : #f87171)
+                    : (root.enabled ? Theme.text_primary : Theme.text_muted);
+                font-size: 13px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component PillButton {
+    in property <string> text: "";
+    in property <string> icon_commands: "";
+    in property <color> icon_color: Theme.text_primary;
+    callback clicked();
+
+    height: 38px;
+
+    Rectangle {
+        border-radius: 12px;
+        background: touch.has-hover
+            ? (Theme.is_dark ? #ffffff18 : #0000000d)
+            : (Theme.is_dark ? #ffffff0c : #ffffff);
+        border-width: 1px;
+        border-color: touch.has-hover ? Theme.border_hover : Theme.border_subtle;
+        drop-shadow-blur: 10px;
+        drop-shadow-color: Theme.card_shadow_color;
+        animate background, border-color { duration: 150ms; }
+
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 8px;
+            alignment: center;
+
+            if root.icon_commands != "": VerticalLayout {
+                alignment: center;
+                SvgIcon {
+                    commands: root.icon_commands;
+                    stroke_color: root.icon_color;
+                    size: 15px;
+                }
+            }
+
+            Text {
+                text: root.text;
+                color: Theme.text_primary;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component StyledTextInput {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder: "";
+    in property <string> icon_commands: "";
+    callback accepted();
+
+    height: 44px;
+    min-width: 0px;
+
+    Rectangle {
+        border-radius: 12px;
+        background: Theme.bg_input;
+        border-width: 1.5px;
+        border-color: input.has-focus ? Theme.accent : Theme.border_input;
+        animate border-color { duration: 150ms; }
+        clip: true;
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 10px;
+            alignment: stretch;
+
+            if root.icon_commands != "": VerticalLayout {
+                alignment: center;
+                SvgIcon {
+                    commands: root.icon_commands;
+                    stroke_color: input.has-focus ? Theme.accent : Theme.text_muted;
+                    size: 16px;
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+
+                if root.text == "": Text {
+                    x: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.placeholder;
+                    color: Theme.text_muted;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                input := TextInput {
+                    x: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    color: Theme.text_primary;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    single-line: true;
+                    accepted => { root.accepted(); }
+                }
+            }
+        }
+    }
+}
+
+export component ThemeSwatchBar {
+    in-out property <int> preset <=> Theme.preset;
+    in-out property <bool> is_dark <=> Theme.is_dark;
+    callback select_preset(int);
+    callback toggle_dark();
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: end;
+
+        Rectangle {
+            height: 38px;
+            border-radius: 12px;
+            background: Theme.bg_card;
+            border-width: 1px;
+            border-color: Theme.border_subtle;
+            drop-shadow-blur: 10px;
+            drop-shadow-color: Theme.card_shadow_color;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 9px;
+                alignment: center;
+
+                Text {
+                    text: "Theme";
+                    color: Theme.text_muted;
+                    font-size: 11px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+
+                for swatch[idx] in [#2563eb, #9333ea, #10b981, #e11d48, #f59e0b]: VerticalLayout {
+                    alignment: center;
+
+                    Rectangle {
+                        width: root.preset == idx ? 20px : 16px;
+                        height: root.preset == idx ? 20px : 16px;
+                        border-radius: 10px;
+                        background: swatch;
+                        border-width: root.preset == idx ? 2.5px : 0px;
+                        border-color: #ffffff;
+                        drop-shadow-blur: root.preset == idx ? 8px : 0px;
+                        drop-shadow-color: swatch;
+                        animate width, height { duration: 140ms; }
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.select_preset(idx); }
+                        }
+                    }
+                }
+            }
+        }
+
+        PillButton {
+            icon_commands: root.is_dark
+                ? "M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"
+                : "M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z";
+            icon_color: root.is_dark ? #fbbf24 : Theme.accent;
+            text: root.is_dark ? "Light" : "Dark";
+            clicked => { root.toggle_dark(); }
+        }
+    }
+}
+
+export component StatusPill {
+    in property <string> label: "";
+    in property <color> tone: Theme.success;
+
+    height: 26px;
+
+    Rectangle {
+        border-radius: 13px;
+        background: root.tone.transparentize(0.84);
+        border-width: 1px;
+        border-color: root.tone.transparentize(0.55);
+
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            spacing: 6px;
+            alignment: center;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: root.tone;
+                }
+            }
+
+            Text {
+                text: root.label;
+                color: root.tone;
+                font-size: 11px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

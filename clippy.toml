@@ -1,0 +1,5 @@
+msrv = "1.89.0"
+avoid-breaking-exported-api = false
+cognitive-complexity-threshold = 25
+too-many-arguments-threshold = 7
+doc-valid-idents = ["RustLink", "UUIDv4", "OpenSSL", "Wayland", "MiB", "KiB", "DeviceId", ".."]

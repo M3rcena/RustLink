@@ -1,0 +1,92 @@
+use std::net::SocketAddr;
+
+use rustlink_core::{DeviceRecord, FeatureMetadata, LinkEvent};
+use rustlink_crypto::CertFingerprint;
+use rustlink_protocol::{Capability, DeviceId, DeviceType};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Local daemon status returned by [`IpcRequest::Status`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonStatus {
+    pub device_id: DeviceId,
+    pub device_name: String,
+    pub device_type: DeviceType,
+    pub fingerprint: CertFingerprint,
+    pub tcp_addr: SocketAddr,
+    pub discovery_port: Option<u16>,
+    pub protocol_version: u16,
+    pub features: Vec<FeatureMetadata>,
+    pub connected_peers: usize,
+    pub trusted_peers: usize,
+}
+
+/// Control request sent from a local client (CLI or GUI) to `rustlinkd`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", content = "args", rename_all = "snake_case")]
+pub enum IpcRequest {
+    Status,
+    ListDevices,
+    Connect {
+        address: SocketAddr,
+    },
+    Pair {
+        device_id: DeviceId,
+    },
+    AcceptPair {
+        device_id: DeviceId,
+    },
+    RejectPair {
+        device_id: DeviceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    Unpair {
+        device_id: DeviceId,
+    },
+    Ping {
+        device_id: DeviceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    FeatureAction {
+        device_id: DeviceId,
+        capability: Capability,
+        action: String,
+        body: Value,
+    },
+    /// Switches the IPC connection into a push stream of [`IpcResponse::Event`] frames.
+    SubscribeEvents,
+}
+
+/// Reply or pushed event sent from `rustlinkd` over the IPC socket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum IpcResponse {
+    Status(DaemonStatus),
+    Devices(Vec<DeviceRecord>),
+    Connected {
+        device_id: DeviceId,
+        name: String,
+        trusted: bool,
+    },
+    PairingStarted {
+        device_id: DeviceId,
+        pairing_code: String,
+    },
+    Pong {
+        device_id: DeviceId,
+        rtt_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    Ok {
+        message: String,
+    },
+    Subscribed,
+    Event(LinkEvent),
+    Error {
+        code: String,
+        message: String,
+    },
+}

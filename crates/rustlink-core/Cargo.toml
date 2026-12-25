@@ -1,0 +1,26 @@
+[package]
+name = "rustlink-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Core runtime configuration, XDG paths, event bus, device registry, and feature plugin architecture for RustLink"
+
+[lints]
+workspace = true
+
+[dependencies]
+directories.workspace = true
+rustlink-crypto.workspace = true
+rustlink-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
