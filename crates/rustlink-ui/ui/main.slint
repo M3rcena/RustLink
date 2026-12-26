@@ -3,6 +3,7 @@ import { BtCandidateRow, EventRow, FeatureRow, NotificationRow, Theme } from "./
 import {
     BrandLogo,
     BrandMark,
+    PrimaryGradientButton,
     SecondaryButton,
     StatusPill,
     SvgIcon,
@@ -271,6 +272,11 @@ export component MainWindow inherits Window {
     in-out property <bool> linked_has_map: false;
     in-out property <bool> linked_has_opp: false;
 
+    // Incoming companion pairing approval state
+    in-out property <string> pending_pair_device_id: "";
+    in-out property <string> pending_pair_name: "";
+    in-out property <string> pending_pair_code: "";
+
     // Feedback toast
     in-out property <string> notice_text: "";
     in-out property <bool> notice_is_error: false;
@@ -294,6 +300,8 @@ export component MainWindow inherits Window {
     callback linked_media_command(string);
     callback dismiss_notification(string);
     callback clear_notifications();
+    callback accept_pending_pair();
+    callback reject_pending_pair();
     callback clear_events();
     callback dismiss_notice();
 
@@ -308,6 +316,8 @@ export component MainWindow inherits Window {
         linking_address: root.linking_address;
         status_banner: root.notice_text;
         status_is_error: root.notice_is_error;
+        pending_pair_name: root.pending_pair_name;
+        pending_pair_code: root.pending_pair_code;
         qr_image: root.qr_image;
         has_qr_image: root.has_qr_image;
         bt_candidates: root.bt_candidates;
@@ -316,6 +326,8 @@ export component MainWindow inherits Window {
         rescan_bluetooth => { root.rescan_bluetooth(); }
         toggle_show_all_devices => { root.toggle_show_all_devices(); }
         dismiss_banner => { root.dismiss_notice(); }
+        accept_pending_pair => { root.accept_pending_pair(); }
+        reject_pending_pair => { root.reject_pending_pair(); }
         select_theme_preset(idx) => { root.select_theme_preset(idx); }
         toggle_theme => { root.toggle_theme(); }
     }
@@ -580,6 +592,53 @@ export component MainWindow inherits Window {
                 height: 100%;
                 padding: 28px;
                 spacing: 16px;
+
+                if root.pending_pair_device_id != "": Rectangle {
+                    vertical-stretch: 0;
+                    border-radius: 16px;
+                    background: Theme.accent.transparentize(0.84);
+                    border-width: 1px;
+                    border-color: Theme.accent.transparentize(0.40);
+
+                    HorizontalLayout {
+                        padding: 16px;
+                        spacing: 16px;
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            horizontal-stretch: 1;
+                            Text {
+                                text: "Incoming pairing request from " + root.pending_pair_name;
+                                color: Theme.text_primary;
+                                font-size: 14px;
+                                font-weight: 800;
+                            }
+                            Text {
+                                text: "Verify 6-digit code on your phone:  " + root.pending_pair_code;
+                                color: Theme.text_secondary;
+                                font-size: 13px;
+                                font-weight: 700;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            SecondaryButton {
+                                btn_height: 36px;
+                                danger: true;
+                                text: "Reject";
+                                clicked => { root.reject_pending_pair(); }
+                            }
+                            PrimaryGradientButton {
+                                btn_height: 36px;
+                                text: "Accept Pair";
+                                clicked => { root.accept_pending_pair(); }
+                            }
+                        }
+                    }
+                }
 
                 if root.notice_text != "": Rectangle {
                     vertical-stretch: 0;
@@ -882,20 +941,56 @@ export component MainWindow inherits Window {
                         border-width: 1px;
                         border-color: Theme.border_subtle;
 
-                        VerticalLayout {
-                            padding: 18px;
-                            spacing: 10px;
+                        HorizontalLayout {
+                            padding: 20px;
+                            spacing: 24px;
+                            alignment: space-between;
 
-                            Text {
-                                text: "Bluetooth Controller & Linked Phone";
-                                color: Theme.text_primary;
-                                font-size: 15px;
-                                font-weight: 800;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 10px;
+                                alignment: center;
+
+                                Text {
+                                    text: "Pair Android Companion App";
+                                    color: Theme.text_primary;
+                                    font-size: 15px;
+                                    font-weight: 800;
+                                }
+
+                                Text {
+                                    text: "Scan this QR code with RustLink Android to connect over Bluetooth RFCOMM + TLS 1.3 for exact 1% battery, live notifications, and laptop stats on your phone.";
+                                    color: Theme.text_secondary;
+                                    font-size: 12.5px;
+                                    wrap: word-wrap;
+                                }
+
+                                KeyValueRow { label: "Linked Phone"; value: root.linked_phone_name + " (" + root.linked_phone_address + ")"; }
+                                KeyValueRow { label: "Local Adapter"; value: root.bt_adapter_name + (root.bt_adapter_address != "" ? (" (" + root.bt_adapter_address + ")") : ""); }
+                                KeyValueRow { label: "RFCOMM Service UUID"; value: root.bt_service_uuid; }
                             }
 
-                            KeyValueRow { label: "Linked Phone"; value: root.linked_phone_name + " (" + root.linked_phone_address + ")"; }
-                            KeyValueRow { label: "Local Adapter"; value: root.bt_adapter_name + (root.bt_adapter_address != "" ? (" (" + root.bt_adapter_address + ")") : ""); }
-                            KeyValueRow { label: "RFCOMM Service UUID"; value: root.bt_service_uuid; }
+                            if root.has_qr_image: VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 176px;
+                                    height: 176px;
+                                    border-radius: 14px;
+                                    background: #ffffff;
+                                    border-width: 1px;
+                                    border-color: #e2e8f0;
+
+                                    Image {
+                                        x: 8px;
+                                        y: 8px;
+                                        width: 160px;
+                                        height: 160px;
+                                        source: root.qr_image;
+                                        image-fit: contain;
+                                        image-rendering: pixelated;
+                                    }
+                                }
+                            }
                         }
                     }
 

@@ -255,6 +255,8 @@ export component WelcomeView {
     in property <string> linking_address: "";
     in property <string> status_banner: "";
     in property <bool> status_is_error: false;
+    in property <string> pending_pair_name: "";
+    in property <string> pending_pair_code: "";
     in property <image> qr_image;
     in property <bool> has_qr_image: false;
     in property <[BtCandidateRow]> bt_candidates: [];
@@ -263,6 +265,8 @@ export component WelcomeView {
     callback rescan_bluetooth();
     callback toggle_show_all_devices();
     callback dismiss_banner();
+    callback accept_pending_pair();
+    callback reject_pending_pair();
     callback select_theme_preset(int);
     callback toggle_theme();
 
@@ -329,6 +333,53 @@ export component WelcomeView {
                             font-size: 32px;
                             font-weight: 800;
                             horizontal-alignment: center;
+                        }
+
+                        // Incoming Mobile App Pairing Request
+                        if root.pending_pair_name != "": Rectangle {
+                            border-radius: 16px;
+                            background: Theme.accent.transparentize(0.84);
+                            border-width: 1px;
+                            border-color: Theme.accent.transparentize(0.40);
+
+                            HorizontalLayout {
+                                padding: 16px;
+                                spacing: 16px;
+                                alignment: space-between;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+                                    Text {
+                                        text: "Pairing request from " + root.pending_pair_name;
+                                        color: Theme.text_primary;
+                                        font-size: 14px;
+                                        font-weight: 800;
+                                    }
+                                    Text {
+                                        text: "Verify code on your phone:  " + root.pending_pair_code;
+                                        color: Theme.text_secondary;
+                                        font-size: 13px;
+                                        font-weight: 700;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: end;
+                                    SecondaryButton {
+                                        btn_height: 36px;
+                                        danger: true;
+                                        text: "Reject";
+                                        clicked => { root.reject_pending_pair(); }
+                                    }
+                                    PrimaryGradientButton {
+                                        btn_height: 36px;
+                                        text: "Accept";
+                                        clicked => { root.accept_pending_pair(); }
+                                    }
+                                }
+                            }
                         }
 
                         // Optional Error / Linking Status Banner

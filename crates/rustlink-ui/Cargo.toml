@@ -47,6 +47,7 @@ qrcode.workspace = true
 rustlink-bluetooth.workspace = true
 rustlink-core.workspace = true
 rustlink-ipc.workspace = true
+rustlink-protocol.workspace = true
 rustlinkd.workspace = true
 slint.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }

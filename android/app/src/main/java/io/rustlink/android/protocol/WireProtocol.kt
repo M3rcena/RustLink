@@ -1,0 +1,111 @@
+package io.rustlink.android.protocol
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.IOException
+
+const val PROTOCOL_VERSION = 1
+const val MAX_FRAME_SIZE = 1024 * 1024
+
+object Capabilities {
+    const val PING = "rustlink.ping"
+    const val TELEMETRY = "rustlink.telemetry"
+    const val NOTIFICATIONS = "rustlink.notifications"
+}
+
+val WireJson = Json {
+    ignoreUnknownKeys = true
+    encodeDefaults = true
+    explicitNulls = false
+}
+
+@Serializable
+data class WireEnvelope(
+    val version: Int = PROTOCOL_VERSION,
+    val id: Long,
+    @SerialName("timestamp_ms") val timestampMs: Long = System.currentTimeMillis(),
+    val payload: WirePayload,
+)
+
+@Serializable
+data class WirePayload(
+    val type: String,
+    val data: JsonObject,
+)
+
+@Serializable
+data class WireDeviceInfo(
+    val id: String,
+    val name: String,
+    @SerialName("device_type") val deviceType: String = "phone",
+    @SerialName("tcp_port") val tcpPort: Int = 0,
+    val capabilities: List<String> = listOf(
+        Capabilities.NOTIFICATIONS,
+        Capabilities.PING,
+        Capabilities.TELEMETRY,
+    ),
+)
+
+@Serializable
+data class DeviceTelemetry(
+    @SerialName("battery_percent") val batteryPercent: Int? = null,
+    val charging: Boolean? = null,
+    @SerialName("power_source") val powerSource: String? = null,
+    @SerialName("os_name") val osName: String? = null,
+    @SerialName("device_model") val deviceModel: String? = null,
+    @SerialName("memory_used_mb") val memoryUsedMb: Long? = null,
+    @SerialName("memory_total_mb") val memoryTotalMb: Long? = null,
+    @SerialName("timestamp_ms") val timestampMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class PhoneNotification(
+    val id: String,
+    @SerialName("package_name") val packageName: String = "",
+    @SerialName("app_name") val appName: String,
+    val title: String,
+    val body: String = "",
+    @SerialName("timestamp_ms") val timestampMs: Long = System.currentTimeMillis(),
+    val dismissable: Boolean = true,
+)
+
+@Serializable
+data class FeatureEnvelopeData(
+    val capability: String,
+    val action: String,
+    val body: JsonElement,
+)
+
+object FrameCodec {
+    @Throws(IOException::class)
+    fun writeEnvelope(out: DataOutputStream, envelope: WireEnvelope) {
+        val bytes = WireJson.encodeToString(envelope).toByteArray(Charsets.UTF_8)
+        if (bytes.isEmpty() || bytes.size > MAX_FRAME_SIZE) {
+            throw IOException("Invalid frame size: ${bytes.size}")
+        }
+        out.writeInt(bytes.size)
+        out.write(bytes)
+        out.flush()
+    }
+
+    @Throws(IOException::class)
+    fun readEnvelope(input: DataInputStream): WireEnvelope {
+        val len = input.readInt()
+        if (len <= 0 || len > MAX_FRAME_SIZE) {
+            throw IOException("Invalid incoming frame length: $len")
+        }
+        val buf = ByteArray(len)
+        input.readFully(buf)
+        val envelope = WireJson.decodeFromString<WireEnvelope>(String(buf, Charsets.UTF_8))
+        if (envelope.version != PROTOCOL_VERSION) {
+            throw IOException("Unsupported protocol version: ${envelope.version}")
+        }
+        return envelope
+    }
+}

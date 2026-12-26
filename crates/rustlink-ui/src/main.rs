@@ -28,8 +28,9 @@ use clap::Parser;
 use rustlink_bluetooth::{
     BtAddress, BtDeviceInfo, BtMediaCommand, BtProfileCapability, RUSTLINK_BT_SERVICE_UUID,
 };
-use rustlink_core::{AppPaths, PeerNotification};
+use rustlink_core::{AppPaths, DeviceRecord, PairingState, PeerNotification};
 use rustlink_ipc::{IpcClient, IpcRequest, IpcResponse, LinkedPhoneInfo, PeerTelemetryInfo};
+use rustlink_protocol::DeviceId;
 use rustlinkd::DaemonHandle;
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 use tracing_subscriber::EnvFilter;
@@ -569,6 +570,34 @@ fn wire_linked_phone_actions(win: &MainWindow, ctx: &Arc<UiContext>) {
     win.on_clear_notifications(move || {
         c.dispatch_ipc(IpcRequest::ClearNotifications, true);
     });
+
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_accept_pending_pair(move || {
+        if let Some(id) = current_pending_pair_id(&weak) {
+            c.dispatch_ipc(IpcRequest::AcceptPair { device_id: id }, false);
+        }
+    });
+
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_reject_pending_pair(move || {
+        if let Some(id) = current_pending_pair_id(&weak) {
+            c.dispatch_ipc(
+                IpcRequest::RejectPair {
+                    device_id: id,
+                    reason: Some("declined in desktop UI".to_owned()),
+                },
+                false,
+            );
+        }
+    });
+}
+
+fn current_pending_pair_id(weak: &Weak<MainWindow>) -> Option<DeviceId> {
+    let win = weak.upgrade()?;
+    let raw = win.get_pending_pair_device_id();
+    DeviceId::from_str(raw.trim()).ok()
 }
 
 fn current_linked_bt_address(weak: &Weak<MainWindow>) -> Option<BtAddress> {
@@ -671,6 +700,7 @@ fn apply_snapshot_direct(
         snap.peer_telemetry.as_ref(),
     );
     apply_notifications(win, &snap.notifications);
+    apply_pending_pairing(win, &snap.devices);
 }
 
 fn apply_bt_adapter_and_qr(
@@ -691,7 +721,7 @@ fn apply_bt_adapter_and_qr(
             &st.device_name,
             &bt.service_uuid,
             &st.device_id.to_string(),
-            &st.fingerprint.short_display(),
+            &st.fingerprint.to_hex(),
         );
         update_qr_if_changed(win, &uri, last_qr_uri);
     } else {
@@ -706,7 +736,7 @@ fn apply_bt_adapter_and_qr(
             &st.device_name,
             RUSTLINK_BT_SERVICE_UUID,
             &st.device_id.to_string(),
-            &st.fingerprint.short_display(),
+            &st.fingerprint.to_hex(),
         );
         update_qr_if_changed(win, &uri, last_qr_uri);
     }
@@ -876,6 +906,22 @@ fn apply_notifications(win: &MainWindow, items: &[PeerNotification]) {
         })
         .collect();
     win.set_notifications(ModelRc::new(VecModel::from(rows)));
+}
+
+fn apply_pending_pairing(win: &MainWindow, devices: &[DeviceRecord]) {
+    let incoming = devices.iter().find_map(|d| match &d.pairing {
+        PairingState::PendingIncoming { pairing_code } => Some((d, pairing_code.as_str())),
+        _ => None,
+    });
+    if let Some((dev, code)) = incoming {
+        win.set_pending_pair_device_id(dev.device_id.to_string().into());
+        win.set_pending_pair_name(dev.name.as_str().into());
+        win.set_pending_pair_code(code.into());
+    } else {
+        win.set_pending_pair_device_id(String::new().into());
+        win.set_pending_pair_name(String::new().into());
+        win.set_pending_pair_code(String::new().into());
+    }
 }
 
 fn format_relative_time(now_ms: u64, ts_ms: u64) -> String {

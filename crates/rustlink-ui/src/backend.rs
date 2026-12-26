@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use rustlink_bluetooth::BtDeviceInfo;
-use rustlink_core::{AppPaths, DaemonConfig, FeatureRegistry, LinkEvent, PeerNotification};
+use rustlink_core::{
+    AppPaths, DaemonConfig, DeviceRecord, FeatureRegistry, LinkEvent, PeerNotification,
+};
 use rustlink_ipc::{
     BtStatusInfo, DaemonStatus, IpcClient, IpcRequest, IpcResponse, LinkedPhoneInfo,
     PeerTelemetryInfo,
@@ -11,6 +13,7 @@ use rustlinkd::{DaemonHandle, DaemonRuntime};
 #[derive(Debug, Clone)]
 pub(crate) struct DaemonSnapshot {
     pub(crate) status: DaemonStatus,
+    pub(crate) devices: Vec<DeviceRecord>,
     pub(crate) bt_status: Option<BtStatusInfo>,
     pub(crate) bt_devices: Vec<BtDeviceInfo>,
     pub(crate) linked_phone: Option<LinkedPhoneInfo>,
@@ -53,6 +56,11 @@ pub(crate) async fn fetch_snapshot(socket_path: &Path) -> Result<DaemonSnapshot,
         other => return Err(format!("unexpected status reply: {other:?}")),
     };
 
+    let devices = match client.request(&IpcRequest::ListDevices).await {
+        Ok(IpcResponse::Devices(list)) => list,
+        _ => Vec::new(),
+    };
+
     // Bluetooth queries tolerate controllers being absent or disabled.
     let bt_status = match client.request(&IpcRequest::BtStatus).await {
         Ok(IpcResponse::BtStatus(info)) => Some(info),
@@ -81,6 +89,7 @@ pub(crate) async fn fetch_snapshot(socket_path: &Path) -> Result<DaemonSnapshot,
 
     Ok(DaemonSnapshot {
         status,
+        devices,
         bt_status,
         bt_devices,
         linked_phone,

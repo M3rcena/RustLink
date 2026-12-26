@@ -45,17 +45,20 @@ pub(crate) fn render_pairing_qr(payload: &str) -> Option<Image> {
     Some(Image::from_rgb8(buffer))
 }
 
-/// Builds the canonical pairing URI encoded in the first-start QR code.
+/// Builds the canonical pairing URI encoded in the RustLink QR code.
+///
+/// Includes the full 64-hex SHA-256 certificate fingerprint so the Android app
+/// can cryptographically pin the desktop host during the mutual TLS 1.3 handshake.
 pub(crate) fn build_pairing_uri(
     bt_mac: &str,
     host_name: &str,
     service_uuid: &str,
     device_id: &str,
-    fingerprint_short: &str,
+    fingerprint_hex: &str,
 ) -> String {
     let encoded_name = host_name.replace(' ', "%20");
     format!(
-        "rustlink://pair?bt={bt_mac}&name={encoded_name}&uuid={service_uuid}&id={device_id}&fp={fingerprint_short}"
+        "rustlink://pair?bt={bt_mac}&name={encoded_name}&uuid={service_uuid}&id={device_id}&fp={fingerprint_hex}"
     )
 }
 
