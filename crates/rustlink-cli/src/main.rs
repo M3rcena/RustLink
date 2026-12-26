@@ -98,6 +98,12 @@ enum BtCommand {
     Disconnect { address: BtAddress },
     /// Open an encrypted RustLink TLS 1.3 session over Bluetooth RFCOMM.
     Link { address: BtAddress },
+    /// Pair/connect (if needed) and save this phone as RustLink's active linked phone.
+    LinkPhone { address: BtAddress },
+    /// Show the currently linked phone and its live Bluetooth telemetry.
+    Linked,
+    /// Unlink the currently selected phone from RustLink.
+    UnlinkPhone,
     /// Send a live AVRCP media control command to a connected Bluetooth phone.
     Media {
         address: BtAddress,
@@ -249,6 +255,9 @@ fn command_to_request(cmd: Command) -> Result<IpcRequest, String> {
             BtCommand::Connect { address } => IpcRequest::BtConnect { address },
             BtCommand::Disconnect { address } => IpcRequest::BtDisconnect { address },
             BtCommand::Link { address } => IpcRequest::BtConnectRustLink { address },
+            BtCommand::LinkPhone { address } => IpcRequest::BtLinkPhone { address },
+            BtCommand::Linked => IpcRequest::BtGetLinkedPhone,
+            BtCommand::UnlinkPhone => IpcRequest::BtUnlinkPhone,
             BtCommand::Media { address, command } => IpcRequest::BtMedia {
                 address,
                 command: command.into(),
@@ -302,6 +311,20 @@ fn render_response(response: &IpcResponse, identity_only: bool) -> Result<(), St
         IpcResponse::BtStatus(info) => render_bt_status(info),
         IpcResponse::BtDevices(devices) => render_bt_devices(devices),
         IpcResponse::BtDevice(dev) => render_bt_device_detail(dev),
+        IpcResponse::BtLinkedPhone(linked) => linked.as_ref().map_or_else(
+            || write_stdout("No phone linked yet. Use `rustlink bt link-phone <MAC>`."),
+            |info| {
+                info.live.as_ref().map_or_else(
+                    || {
+                        write_stdout(&format!(
+                            "Linked Phone: {} ({}) [offline / not present in BlueZ]",
+                            info.name, info.address
+                        ))
+                    },
+                    render_bt_device_detail,
+                )
+            },
+        ),
         IpcResponse::Connected {
             device_id,
             name,

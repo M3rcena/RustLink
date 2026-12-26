@@ -98,6 +98,11 @@ impl AppPaths {
         self.data_dir.join("trusted_peers.json")
     }
 
+    /// Path to `linked_phone.json` storing the user-selected Bluetooth phone.
+    pub fn linked_phone_file(&self) -> PathBuf {
+        self.data_dir.join("linked_phone.json")
+    }
+
     /// Ensures config, data, and runtime directories exist with private `0700` permissions.
     pub fn ensure_dirs(&self) -> Result<(), PathsError> {
         for dir in [&self.config_dir, &self.data_dir, &self.runtime_dir] {

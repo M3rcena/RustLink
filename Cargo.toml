@@ -33,6 +33,7 @@ rustlinkd = { path = "crates/rustlinkd" }
 # Desktop UI (Slint native Linux Wayland/X11)
 slint = "1.19"
 slint-build = "1.19"
+qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 
 # Async runtime & networking
 tokio = { version = "1.55.0", default-features = false }

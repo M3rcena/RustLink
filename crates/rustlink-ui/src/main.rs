@@ -1,4 +1,5 @@
 mod backend;
+mod qr;
 
 #[allow(
     unsafe_code,
@@ -16,28 +17,33 @@ mod generated {
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
-use rustlink_core::{AppPaths, DeviceRecord, DeviceStatus, PairingState};
-use rustlink_ipc::{IpcClient, IpcRequest, IpcResponse};
-use rustlink_protocol::DeviceId;
+use rustlink_bluetooth::{
+    BtAddress, BtDeviceInfo, BtMediaCommand, BtProfileCapability, RUSTLINK_BT_SERVICE_UUID,
+};
+use rustlink_core::AppPaths;
+use rustlink_ipc::{IpcClient, IpcRequest, IpcResponse, LinkedPhoneInfo};
 use rustlinkd::DaemonHandle;
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 use tracing_subscriber::EnvFilter;
 
 use crate::backend::{
-    DaemonSnapshot, PhoneSimulator, SimulatorSlot, ensure_local_daemon, fetch_snapshot,
-    format_event_parts, send_ipc, summarize_ipc_response,
+    DaemonSnapshot, ensure_local_daemon, fetch_snapshot, format_event_parts, send_ipc,
+    summarize_ipc_response,
 };
-use crate::generated::{DeviceRow, EventRow, FeatureRow, MainWindow, SplashWindow, Theme};
+use crate::generated::{
+    BtCandidateRow, EventRow, FeatureRow, MainWindow, ProfileBadgeRow, SplashWindow, Theme,
+};
 
 const MAX_EVENT_LOG: usize = 120;
+const REFRESH_MIN_INTERVAL: Duration = Duration::from_millis(350);
 
 /// Native Linux desktop client for RustLink.
 #[derive(Debug, Parser)]
@@ -62,7 +68,10 @@ struct BootResult {
 struct UiContext {
     rt: tokio::runtime::Handle,
     socket_path: PathBuf,
-    simulator: SimulatorSlot,
+    show_all_bt_devices: Arc<AtomicBool>,
+    scan_owned_by_ui: Arc<AtomicBool>,
+    last_qr_uri: Arc<Mutex<String>>,
+    last_refresh_at: Arc<Mutex<Option<Instant>>>,
     events: Arc<Mutex<VecDeque<EventRow>>>,
     main_weak: Weak<MainWindow>,
 }
@@ -70,26 +79,64 @@ struct UiContext {
 impl UiContext {
     fn refresh(&self) {
         let sock = self.socket_path.clone();
-        let sim = self.simulator.clone();
+        let show_all = self.show_all_bt_devices.load(Ordering::Relaxed);
+        let qr_cache = Arc::clone(&self.last_qr_uri);
         let weak = self.main_weak.clone();
         self.rt.spawn(async move {
             match fetch_snapshot(&sock).await {
-                Ok(snap) => apply_snapshot_on_ui(weak, snap, sim.device_id()),
+                Ok(snap) => apply_snapshot_on_ui(weak, snap, show_all, qr_cache),
                 Err(err) => set_notice_on_ui(weak, err, true),
             }
         });
     }
 
-    fn dispatch_ipc(&self, req: IpcRequest) {
+    fn refresh_throttled(&self) {
+        let now = Instant::now();
+        let should_run = self.last_refresh_at.lock().map_or(true, |mut guard| {
+            if guard.is_some_and(|prev| now.duration_since(prev) < REFRESH_MIN_INTERVAL) {
+                false
+            } else {
+                *guard = Some(now);
+                true
+            }
+        });
+        if should_run {
+            self.refresh();
+        }
+    }
+
+    fn start_bt_discovery(&self) {
         let sock = self.socket_path.clone();
-        let sim = self.simulator.clone();
+        let scan_flag = Arc::clone(&self.scan_owned_by_ui);
+        let show_all = self.show_all_bt_devices.load(Ordering::Relaxed);
+        let qr_cache = Arc::clone(&self.last_qr_uri);
+        let weak = self.main_weak.clone();
+        self.rt.spawn(async move {
+            match send_ipc(&sock, IpcRequest::BtScan { enabled: true }).await {
+                Ok(_) => {
+                    scan_flag.store(true, Ordering::Relaxed);
+                    if let Ok(snap) = fetch_snapshot(&sock).await {
+                        apply_snapshot_on_ui(weak, snap, show_all, qr_cache);
+                    }
+                }
+                Err(err) => set_notice_on_ui(weak, err, true),
+            }
+        });
+    }
+
+    fn dispatch_ipc(&self, req: IpcRequest, silent_ok: bool) {
+        let sock = self.socket_path.clone();
+        let show_all = self.show_all_bt_devices.load(Ordering::Relaxed);
+        let qr_cache = Arc::clone(&self.last_qr_uri);
         let weak = self.main_weak.clone();
         self.rt.spawn(async move {
             match send_ipc(&sock, req).await {
                 Ok(resp) => {
-                    set_notice_on_ui(weak.clone(), summarize_ipc_response(&resp), false);
+                    if !silent_ok {
+                        set_notice_on_ui(weak.clone(), summarize_ipc_response(&resp), false);
+                    }
                     if let Ok(snap) = fetch_snapshot(&sock).await {
-                        apply_snapshot_on_ui(weak, snap, sim.device_id());
+                        apply_snapshot_on_ui(weak, snap, show_all, qr_cache);
                     }
                 }
                 Err(err) => set_notice_on_ui(weak, err, true),
@@ -128,21 +175,21 @@ fn main() -> ExitCode {
     let boot = run_startup_splash(&rt, paths);
     let socket_path = boot.socket_path;
     let embedded_handle = boot.embedded_handle;
-    let simulator = SimulatorSlot::default();
+    let scan_owned_by_ui = Arc::new(AtomicBool::new(false));
 
     let exit_code = run_main_window(
         rt.handle().clone(),
-        socket_path,
+        socket_path.clone(),
         embedded_handle.is_some(),
         boot.initial_snapshot,
         boot.error,
-        simulator.clone(),
+        Arc::clone(&scan_owned_by_ui),
     );
 
-    // Ensure background simulated peer and embedded daemon shut down cleanly.
+    // Stop Bluetooth discovery if this UI started it, then shut down any embedded daemon.
     rt.block_on(async {
-        if let Some(sim) = simulator.take() {
-            sim.stop().await;
+        if scan_owned_by_ui.load(Ordering::Relaxed) {
+            let _ = send_ipc(&socket_path, IpcRequest::BtScan { enabled: false }).await;
         }
         if let Some(handle) = embedded_handle {
             handle.shutdown().await;
@@ -158,9 +205,7 @@ fn run_startup_splash(rt: &tokio::runtime::Runtime, paths: AppPaths) -> BootResu
     let result_slot: Arc<Mutex<Option<BootResult>>> = Arc::new(Mutex::new(None));
 
     let Ok(splash) = SplashWindow::new() else {
-        // Fallback if splash window cannot be created.
-        let boot = rt.block_on(boot_daemon_direct(paths));
-        return boot;
+        return rt.block_on(boot_daemon_direct(paths));
     };
 
     splash.set_version_text(format!("v{}", env!("CARGO_PKG_VERSION")).into());
@@ -171,22 +216,18 @@ fn run_startup_splash(rt: &tokio::runtime::Runtime, paths: AppPaths) -> BootResu
     let slot_clone = Arc::clone(&result_slot);
 
     rt.spawn(async move {
-        tokio::time::sleep(Duration::from_millis(260)).await;
-        update_splash(
-            &splash_weak,
-            0.40,
-            "Starting post-quantum TLS 1.3 daemon...",
-        );
+        tokio::time::sleep(Duration::from_millis(240)).await;
+        update_splash(&splash_weak, 0.42, "Starting Bluetooth & TLS 1.3 daemon...");
 
         let boot = match ensure_local_daemon(paths).await {
             Ok((sock, handle)) => {
-                tokio::time::sleep(Duration::from_millis(240)).await;
-                update_splash(&splash_weak, 0.75, "Connecting local Unix IPC...");
+                tokio::time::sleep(Duration::from_millis(220)).await;
+                update_splash(&splash_weak, 0.78, "Inspecting BlueZ adapter...");
 
                 let snap = fetch_snapshot(&sock).await;
-                tokio::time::sleep(Duration::from_millis(260)).await;
-                update_splash(&splash_weak, 1.0, "Ready");
                 tokio::time::sleep(Duration::from_millis(220)).await;
+                update_splash(&splash_weak, 1.0, "Ready");
+                tokio::time::sleep(Duration::from_millis(180)).await;
 
                 match snap {
                     Ok(snapshot) => BootResult {
@@ -205,7 +246,7 @@ fn run_startup_splash(rt: &tokio::runtime::Runtime, paths: AppPaths) -> BootResu
             }
             Err(err) => {
                 update_splash(&splash_weak, 1.0, "Daemon startup issue");
-                tokio::time::sleep(Duration::from_millis(350)).await;
+                tokio::time::sleep(Duration::from_millis(320)).await;
                 BootResult {
                     socket_path: fallback_socket,
                     embedded_handle: None,
@@ -282,7 +323,7 @@ fn run_main_window(
     embedded_daemon: bool,
     initial_snapshot: Option<DaemonSnapshot>,
     initial_error: Option<String>,
-    simulator: SimulatorSlot,
+    scan_owned_by_ui: Arc<AtomicBool>,
 ) -> ExitCode {
     let main_win = match MainWindow::new() {
         Ok(w) => w,
@@ -292,10 +333,15 @@ fn run_main_window(
         }
     };
 
+    let last_qr_uri = Arc::new(Mutex::new(String::new()));
+    let should_auto_scan = initial_snapshot
+        .as_ref()
+        .is_some_and(|s| s.linked_phone.is_none() && s.bt_status.is_some());
+
     main_win.set_embedded_daemon(embedded_daemon);
     main_win.set_local_socket_path(socket_path.display().to_string().into());
     if let Some(snap) = initial_snapshot {
-        apply_snapshot_direct(&main_win, &snap, simulator.device_id());
+        apply_snapshot_direct(&main_win, &snap, false, &last_qr_uri);
     }
     if let Some(err) = initial_error {
         main_win.set_notice_text(err.into());
@@ -305,15 +351,22 @@ fn run_main_window(
     let ctx = Arc::new(UiContext {
         rt,
         socket_path,
-        simulator,
+        show_all_bt_devices: Arc::new(AtomicBool::new(false)),
+        scan_owned_by_ui,
+        last_qr_uri,
+        last_refresh_at: Arc::new(Mutex::new(None)),
         events: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_EVENT_LOG))),
         main_weak: main_win.as_weak(),
     });
 
-    wire_theme_and_shell_callbacks(&main_win, &ctx);
-    wire_device_callbacks(&main_win, &ctx);
-    wire_simulator_callbacks(&main_win, &ctx);
+    wire_shell_callbacks(&main_win, &ctx);
+    wire_bluetooth_callbacks(&main_win, &ctx);
     spawn_event_subscriber(Arc::clone(&ctx));
+
+    // Automatically begin Bluetooth discovery on first start until a phone is chosen.
+    if should_auto_scan {
+        ctx.start_bt_discovery();
+    }
 
     match main_win.run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -324,7 +377,7 @@ fn run_main_window(
     }
 }
 
-fn wire_theme_and_shell_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
+fn wire_shell_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
     let weak = win.as_weak();
     win.on_select_theme_preset(move |idx| {
         if let Some(w) = weak.upgrade() {
@@ -360,157 +413,150 @@ fn wire_theme_and_shell_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
             w.set_events(ModelRc::new(VecModel::<EventRow>::default()));
         }
     });
+}
 
+fn wire_bluetooth_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
+    let c = Arc::clone(ctx);
+    win.on_rescan_bluetooth(move || c.start_bt_discovery());
+
+    let c = Arc::clone(ctx);
     let weak = win.as_weak();
-    win.on_replay_welcome(move || {
+    win.on_toggle_show_all_devices(move || {
+        let next = !c.show_all_bt_devices.load(Ordering::Relaxed);
+        c.show_all_bt_devices.store(next, Ordering::Relaxed);
         if let Some(w) = weak.upgrade() {
-            w.set_is_entered(false);
+            w.set_show_all_bt_devices(next);
         }
+        c.refresh();
     });
+
+    wire_link_phone_callback(win, ctx);
+    wire_linked_phone_actions(win, ctx);
 }
 
-fn wire_device_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
+fn wire_link_phone_callback(win: &MainWindow, ctx: &Arc<UiContext>) {
     let c = Arc::clone(ctx);
-    win.on_connect_peer(move |raw| match raw.trim().parse::<SocketAddr>() {
-        Ok(address) => c.dispatch_ipc(IpcRequest::Connect { address }),
-        Err(_) => set_notice_on_ui(
-            c.main_weak.clone(),
-            "Enter a valid peer address in host:port format (e.g. 127.0.0.1:17162)".to_owned(),
-            true,
-        ),
-    });
-
-    let c = Arc::clone(ctx);
-    win.on_pair_device(move |raw| {
-        if let Ok(device_id) = DeviceId::from_str(&raw) {
-            c.dispatch_ipc(IpcRequest::Pair { device_id });
-        }
-    });
-
-    let c = Arc::clone(ctx);
-    win.on_accept_pair(move |raw| {
-        if let Ok(device_id) = DeviceId::from_str(&raw) {
-            c.dispatch_ipc(IpcRequest::AcceptPair { device_id });
-        }
-    });
-
-    let c = Arc::clone(ctx);
-    win.on_reject_pair(move |raw| {
-        if let Ok(device_id) = DeviceId::from_str(&raw) {
-            c.dispatch_ipc(IpcRequest::RejectPair {
-                device_id,
-                reason: Some("declined in UI".to_owned()),
-            });
-        }
-    });
-
-    let c = Arc::clone(ctx);
-    win.on_unpair_device(move |raw| {
-        if let Ok(device_id) = DeviceId::from_str(&raw) {
-            c.dispatch_ipc(IpcRequest::Unpair { device_id });
-        }
-    });
-
-    let c = Arc::clone(ctx);
-    win.on_ping_device(move |raw, msg| {
-        if let Ok(device_id) = DeviceId::from_str(&raw) {
-            let trimmed = msg.trim();
-            let message = if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_owned())
-            };
-            c.dispatch_ipc(IpcRequest::Ping { device_id, message });
-        }
-    });
-}
-
-fn wire_simulator_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
-    let c = Arc::clone(ctx);
-    win.on_start_simulator(move || {
-        if c.simulator.device_id().is_some() {
-            return;
-        }
-        let rt = c.rt.clone();
-        let c = Arc::clone(&c);
-        rt.spawn(async move {
-            match PhoneSimulator::start().await {
-                Ok(sim) => {
-                    let (_sim_id, addr) = c.simulator.store(sim);
-                    let port_str = addr.port().to_string();
-                    let addr_str = addr.to_string();
-                    let weak = c.main_weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(w) = weak.upgrade() {
-                            w.set_simulator_running(true);
-                            w.set_simulator_port_text(port_str.into());
-                            w.set_connect_address_input(addr_str.into());
-                        }
-                    });
-                    c.dispatch_ipc(IpcRequest::Connect { address: addr });
-                }
-                Err(err) => set_notice_on_ui(c.main_weak.clone(), err, true),
-            }
-        });
-    });
-
-    let c = Arc::clone(ctx);
-    win.on_stop_simulator(move || {
-        let rt = c.rt.clone();
-        let c = Arc::clone(&c);
-        rt.spawn(async move {
-            if let Some(sim) = c.simulator.take() {
-                sim.stop().await;
-            }
-            let weak = c.main_weak.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(w) = weak.upgrade() {
-                    w.set_simulator_running(false);
-                    w.set_simulator_port_text(String::new().into());
-                }
-            });
+    win.on_link_phone(move |raw_addr| {
+        let Ok(address) = BtAddress::from_str(raw_addr.trim()) else {
             set_notice_on_ui(
                 c.main_weak.clone(),
-                "Phone simulator stopped.".to_owned(),
-                false,
-            );
-            c.refresh();
-        });
-    });
-
-    let c = Arc::clone(ctx);
-    win.on_simulator_accept_desktop(move || {
-        let Some(sim_sock) = c.simulator.socket_path() else {
-            set_notice_on_ui(
-                c.main_weak.clone(),
-                "Phone simulator is not running.".to_owned(),
+                format!("Invalid Bluetooth address: {raw_addr}"),
                 true,
             );
             return;
         };
-        let rt = c.rt.clone();
-        let c = Arc::clone(&c);
-        rt.spawn(async move {
-            let Ok(snap) = fetch_snapshot(&c.socket_path).await else {
-                return;
-            };
-            let local_id = snap.status.device_id;
-            match send_ipc(
-                &sim_sock,
-                IpcRequest::AcceptPair {
-                    device_id: local_id,
-                },
-            )
-            .await
-            {
+
+        let sock = c.socket_path.clone();
+        let show_all = c.show_all_bt_devices.load(Ordering::Relaxed);
+        let qr_cache = Arc::clone(&c.last_qr_uri);
+        let scan_flag = Arc::clone(&c.scan_owned_by_ui);
+        let weak = c.main_weak.clone();
+
+        set_linking_state_on_ui(weak.clone(), true, address.to_string());
+        set_notice_on_ui(
+            weak.clone(),
+            format!("Linking {address} via Bluetooth..."),
+            false,
+        );
+
+        c.rt.spawn(async move {
+            match send_ipc(&sock, IpcRequest::BtLinkPhone { address }).await {
                 Ok(resp) => {
-                    set_notice_on_ui(c.main_weak.clone(), summarize_ipc_response(&resp), false);
-                    c.refresh();
+                    scan_flag.store(false, Ordering::Relaxed);
+                    set_linking_state_on_ui(weak.clone(), false, String::new());
+                    set_notice_on_ui(weak.clone(), summarize_ipc_response(&resp), false);
+                    if let Ok(snap) = fetch_snapshot(&sock).await {
+                        apply_snapshot_on_ui(weak.clone(), snap, show_all, qr_cache);
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(w) = weak.upgrade() {
+                                w.set_active_tab(0);
+                            }
+                        });
+                    }
                 }
-                Err(err) => set_notice_on_ui(c.main_weak.clone(), err, true),
+                Err(err) => {
+                    set_linking_state_on_ui(weak.clone(), false, String::new());
+                    set_notice_on_ui(weak, err, true);
+                }
             }
         });
     });
+}
+
+fn wire_linked_phone_actions(win: &MainWindow, ctx: &Arc<UiContext>) {
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_reconnect_linked_phone(move || {
+        if let Some(addr) = current_linked_bt_address(&weak) {
+            set_notice_on_ui(
+                c.main_weak.clone(),
+                format!("Connecting to {addr}..."),
+                false,
+            );
+            c.dispatch_ipc(IpcRequest::BtConnect { address: addr }, false);
+        }
+    });
+
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_disconnect_linked_phone(move || {
+        if let Some(addr) = current_linked_bt_address(&weak) {
+            c.dispatch_ipc(IpcRequest::BtDisconnect { address: addr }, false);
+        }
+    });
+
+    let c = Arc::clone(ctx);
+    win.on_switch_linked_phone(move || {
+        let sock = c.socket_path.clone();
+        let show_all = c.show_all_bt_devices.load(Ordering::Relaxed);
+        let qr_cache = Arc::clone(&c.last_qr_uri);
+        let weak = c.main_weak.clone();
+        let c_inner = Arc::clone(&c);
+        c.rt.spawn(async move {
+            match send_ipc(&sock, IpcRequest::BtUnlinkPhone).await {
+                Ok(_) => {
+                    set_notice_on_ui(
+                        weak.clone(),
+                        "Select a phone to link with RustLink.".to_owned(),
+                        false,
+                    );
+                    if let Ok(snap) = fetch_snapshot(&sock).await {
+                        apply_snapshot_on_ui(weak, snap, show_all, qr_cache);
+                    }
+                    c_inner.start_bt_discovery();
+                }
+                Err(err) => set_notice_on_ui(weak, err, true),
+            }
+        });
+    });
+
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_linked_media_command(move |cmd_str| {
+        let Some(addr) = current_linked_bt_address(&weak) else {
+            return;
+        };
+        let command = match cmd_str.as_str() {
+            "play" => BtMediaCommand::Play,
+            "pause" => BtMediaCommand::Pause,
+            "next" => BtMediaCommand::Next,
+            "previous" => BtMediaCommand::Previous,
+            _ => return,
+        };
+        c.dispatch_ipc(
+            IpcRequest::BtMedia {
+                address: addr,
+                command,
+            },
+            true,
+        );
+    });
+}
+
+fn current_linked_bt_address(weak: &Weak<MainWindow>) -> Option<BtAddress> {
+    let win = weak.upgrade()?;
+    let raw = win.get_linked_phone_address();
+    BtAddress::from_str(raw.trim()).ok()
 }
 
 fn spawn_event_subscriber(ctx: Arc<UiContext>) {
@@ -547,7 +593,7 @@ fn spawn_event_subscriber(ctx: Arc<UiContext>) {
                         }
                     });
 
-                    ctx.refresh();
+                    ctx.refresh_throttled();
                 }
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -555,15 +601,25 @@ fn spawn_event_subscriber(ctx: Arc<UiContext>) {
     });
 }
 
-fn apply_snapshot_on_ui(weak: Weak<MainWindow>, snap: DaemonSnapshot, sim_id: Option<DeviceId>) {
+fn apply_snapshot_on_ui(
+    weak: Weak<MainWindow>,
+    snap: DaemonSnapshot,
+    show_all_bt_devices: bool,
+    last_qr_uri: Arc<Mutex<String>>,
+) {
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(win) = weak.upgrade() {
-            apply_snapshot_direct(&win, &snap, sim_id);
+            apply_snapshot_direct(&win, &snap, show_all_bt_devices, &last_qr_uri);
         }
     });
 }
 
-fn apply_snapshot_direct(win: &MainWindow, snap: &DaemonSnapshot, sim_id: Option<DeviceId>) {
+fn apply_snapshot_direct(
+    win: &MainWindow,
+    snap: &DaemonSnapshot,
+    show_all_bt_devices: bool,
+    last_qr_uri: &Arc<Mutex<String>>,
+) {
     let st = &snap.status;
     win.set_daemon_online(true);
     win.set_local_name(st.device_name.as_str().into());
@@ -577,15 +633,6 @@ fn apply_snapshot_direct(win: &MainWindow, snap: &DaemonSnapshot, sim_id: Option
             .map_or_else(|| "disabled".to_owned(), |p| format!("UDP :{p}"))
             .into(),
     );
-    win.set_connected_peers_count(i32::try_from(st.connected_peers).unwrap_or(i32::MAX));
-    win.set_trusted_peers_count(i32::try_from(st.trusted_peers).unwrap_or(i32::MAX));
-
-    let dev_rows: Vec<DeviceRow> = snap
-        .devices
-        .iter()
-        .map(|d| device_to_row(d, sim_id))
-        .collect();
-    win.set_devices(ModelRc::new(VecModel::from(dev_rows)));
 
     let feat_rows: Vec<FeatureRow> = st
         .features
@@ -597,42 +644,204 @@ fn apply_snapshot_direct(win: &MainWindow, snap: &DaemonSnapshot, sim_id: Option
         })
         .collect();
     win.set_features(ModelRc::new(VecModel::from(feat_rows)));
+
+    apply_bt_adapter_and_qr(win, snap, last_qr_uri);
+    apply_bt_candidates(win, &snap.bt_devices, show_all_bt_devices);
+    apply_linked_phone(win, snap.linked_phone.as_ref());
 }
 
-fn device_to_row(dev: &DeviceRecord, sim_id: Option<DeviceId>) -> DeviceRow {
-    let status = match dev.status {
-        DeviceStatus::Connected => "connected",
-        DeviceStatus::Discovered => "discovered",
-        DeviceStatus::Offline => "offline",
-    };
-    let (pairing_state, pairing_code) = match &dev.pairing {
-        PairingState::Paired => ("paired", String::new()),
-        PairingState::Unpaired => ("unpaired", String::new()),
-        PairingState::PendingOutgoing { pairing_code } => ("pending_out", pairing_code.clone()),
-        PairingState::PendingIncoming { pairing_code } => ("pending_in", pairing_code.clone()),
+fn apply_bt_adapter_and_qr(
+    win: &MainWindow,
+    snap: &DaemonSnapshot,
+    last_qr_uri: &Arc<Mutex<String>>,
+) {
+    let st = &snap.status;
+    if let Some(bt) = &snap.bt_status {
+        win.set_bt_available(bt.adapter.powered);
+        win.set_bt_scanning(bt.adapter.discovering);
+        win.set_bt_adapter_name(bt.adapter.alias.as_str().into());
+        win.set_bt_adapter_address(bt.adapter.address.as_str().into());
+        win.set_bt_service_uuid(bt.service_uuid.as_str().into());
+
+        let uri = qr::build_pairing_uri(
+            &bt.adapter.address,
+            &st.device_name,
+            &bt.service_uuid,
+            &st.device_id.to_string(),
+            &st.fingerprint.short_display(),
+        );
+        update_qr_if_changed(win, &uri, last_qr_uri);
+    } else {
+        win.set_bt_available(false);
+        win.set_bt_scanning(false);
+        win.set_bt_adapter_name("Bluetooth Unavailable".into());
+        win.set_bt_adapter_address(String::new().into());
+        win.set_bt_service_uuid(RUSTLINK_BT_SERVICE_UUID.into());
+
+        let uri = qr::build_pairing_uri(
+            "unavailable",
+            &st.device_name,
+            RUSTLINK_BT_SERVICE_UUID,
+            &st.device_id.to_string(),
+            &st.fingerprint.short_display(),
+        );
+        update_qr_if_changed(win, &uri, last_qr_uri);
+    }
+}
+
+fn update_qr_if_changed(win: &MainWindow, uri: &str, last_qr_uri: &Arc<Mutex<String>>) {
+    let needs_render = last_qr_uri
+        .lock()
+        .map_or(true, |guard| guard.as_str() != uri);
+    if !needs_render {
+        return;
+    }
+
+    if let Some(image) = qr::render_pairing_qr(uri) {
+        win.set_qr_image(image);
+        win.set_has_qr_image(true);
+        if let Ok(mut guard) = last_qr_uri.lock() {
+            uri.clone_into(&mut guard);
+        }
+    }
+}
+
+fn apply_bt_candidates(win: &MainWindow, devices: &[BtDeviceInfo], show_all: bool) {
+    win.set_show_all_bt_devices(show_all);
+
+    let mut filtered: Vec<&BtDeviceInfo> =
+        devices.iter().filter(|d| show_all || d.is_phone).collect();
+
+    // Sort phones first, then connected, then paired, then strongest RSSI, then name.
+    filtered.sort_by(|a, b| {
+        b.is_phone
+            .cmp(&a.is_phone)
+            .then_with(|| b.connected.cmp(&a.connected))
+            .then_with(|| b.paired.cmp(&a.paired))
+            .then_with(|| b.rssi.unwrap_or(i16::MIN).cmp(&a.rssi.unwrap_or(i16::MIN)))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    let rows: Vec<BtCandidateRow> = filtered
+        .into_iter()
+        .map(bt_device_to_candidate_row)
+        .collect();
+    win.set_bt_candidates(ModelRc::new(VecModel::from(rows)));
+}
+
+fn bt_device_to_candidate_row(dev: &BtDeviceInfo) -> BtCandidateRow {
+    let device_kind = if dev.is_phone {
+        "Phone"
+    } else {
+        dev.icon.as_deref().unwrap_or("Bluetooth Device")
     };
 
-    DeviceRow {
-        id: dev.device_id.to_string().into(),
+    let battery_text = dev
+        .battery_percent
+        .map_or_else(String::new, |pct| format!("{pct}%"));
+    let rssi_text = dev.rssi.map_or_else(String::new, |r| format!("{r} dBm"));
+
+    let profiles_summary = dev
+        .profiles
+        .iter()
+        .take(5)
+        .map(|p| p.label())
+        .collect::<Vec<_>>()
+        .join("  •  ");
+
+    BtCandidateRow {
+        address: dev.address.to_string().into(),
         name: dev.name.as_str().into(),
-        device_type: dev.device_type.to_string().into(),
-        address: dev
-            .address
-            .map_or_else(|| "no address".to_owned(), |a| a.to_string())
-            .into(),
-        fingerprint_short: dev
-            .fingerprint
-            .map_or_else(|| "unknown".to_owned(), |f| f.short_display())
-            .into(),
-        status: status.into(),
-        pairing_state: pairing_state.into(),
-        pairing_code: pairing_code.into(),
-        rtt_text: dev
-            .last_rtt_ms
-            .map_or_else(String::new, |ms| format!("  •  {ms}ms"))
-            .into(),
-        is_simulator: sim_id == Some(dev.device_id),
+        device_kind: device_kind.into(),
+        is_phone: dev.is_phone,
+        connected: dev.connected,
+        paired: dev.paired,
+        battery_text: battery_text.into(),
+        rssi_text: rssi_text.into(),
+        profiles_summary: profiles_summary.into(),
     }
+}
+
+fn apply_linked_phone(win: &MainWindow, linked: Option<&LinkedPhoneInfo>) {
+    let Some(info) = linked else {
+        win.set_is_phone_linked(false);
+        win.set_linked_phone_name(String::new().into());
+        win.set_linked_phone_address(String::new().into());
+        win.set_linked_phone_connected(false);
+        return;
+    };
+
+    win.set_is_phone_linked(true);
+    win.set_linked_phone_address(info.address.to_string().into());
+
+    if let Some(live) = &info.live {
+        win.set_linked_phone_name(live.name.as_str().into());
+        win.set_linked_phone_connected(live.connected);
+        win.set_linked_phone_paired(live.paired);
+        win.set_linked_phone_trusted(live.trusted);
+        win.set_linked_has_battery(live.battery_percent.is_some());
+        win.set_linked_battery_percent(i32::from(live.battery_percent.unwrap_or(0)));
+        win.set_linked_rssi_text(
+            live.rssi
+                .map_or_else(String::new, |r| format!("{r} dBm"))
+                .into(),
+        );
+
+        apply_linked_media(win, live.media.as_ref());
+        apply_linked_profiles(win, &live.profiles);
+    } else {
+        win.set_linked_phone_name(info.name.as_str().into());
+        win.set_linked_phone_connected(false);
+        win.set_linked_phone_paired(false);
+        win.set_linked_phone_trusted(false);
+        win.set_linked_has_battery(false);
+        win.set_linked_battery_percent(0);
+        win.set_linked_rssi_text(String::new().into());
+        apply_linked_media(win, None);
+        apply_linked_profiles(win, &[]);
+    }
+}
+
+fn apply_linked_media(win: &MainWindow, media: Option<&rustlink_bluetooth::BtMediaInfo>) {
+    if let Some(m) = media {
+        win.set_linked_has_media(true);
+        win.set_linked_media_status(m.status.as_deref().unwrap_or("stopped").into());
+        win.set_linked_media_title(m.title.as_deref().unwrap_or("").into());
+        win.set_linked_media_artist(m.artist.as_deref().unwrap_or("").into());
+        win.set_linked_media_album(m.album.as_deref().unwrap_or("").into());
+    } else {
+        win.set_linked_has_media(false);
+        win.set_linked_media_status("idle".into());
+        win.set_linked_media_title(String::new().into());
+        win.set_linked_media_artist(String::new().into());
+        win.set_linked_media_album(String::new().into());
+    }
+}
+
+fn apply_linked_profiles(win: &MainWindow, profiles: &[BtProfileCapability]) {
+    let has = |cap: BtProfileCapability| profiles.contains(&cap);
+    win.set_linked_has_hfp(has(BtProfileCapability::HandsFree));
+    win.set_linked_has_pbap(has(BtProfileCapability::PhonebookAccess));
+    win.set_linked_has_map(has(BtProfileCapability::MessageAccess));
+    win.set_linked_has_opp(has(BtProfileCapability::ObjectPush));
+
+    let tracked = [
+        BtProfileCapability::Battery,
+        BtProfileCapability::HandsFree,
+        BtProfileCapability::Audio,
+        BtProfileCapability::MediaControl,
+        BtProfileCapability::PhonebookAccess,
+        BtProfileCapability::MessageAccess,
+        BtProfileCapability::ObjectPush,
+    ];
+    let badges: Vec<ProfileBadgeRow> = tracked
+        .into_iter()
+        .map(|cap| ProfileBadgeRow {
+            label: cap.label().into(),
+            supported: has(cap),
+        })
+        .collect();
+    win.set_linked_profile_badges(ModelRc::new(VecModel::from(badges)));
 }
 
 fn set_notice_on_ui(weak: Weak<MainWindow>, text: String, is_error: bool) {
@@ -640,6 +849,15 @@ fn set_notice_on_ui(weak: Weak<MainWindow>, text: String, is_error: bool) {
         if let Some(win) = weak.upgrade() {
             win.set_notice_text(text.into());
             win.set_notice_is_error(is_error);
+        }
+    });
+}
+
+fn set_linking_state_on_ui(weak: Weak<MainWindow>, is_linking: bool, address: String) {
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(win) = weak.upgrade() {
+            win.set_is_linking(is_linking);
+            win.set_linking_address(address.into());
         }
     });
 }

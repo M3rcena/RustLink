@@ -1,20 +1,19 @@
 import { ScrollView } from "std-widgets.slint";
-import { DeviceRow, EventRow, FeatureRow, Theme } from "./theme.slint";
+import { BtCandidateRow, EventRow, FeatureRow, ProfileBadgeRow, Theme } from "./theme.slint";
 import {
     BrandLogo,
     BrandMark,
     PillButton,
-    PrimaryGradientButton,
     SecondaryButton,
     StatusPill,
-    StyledTextInput,
     SvgIcon,
     ThemeSwatchBar,
 } from "./components.slint";
 import { SplashWindow } from "./splash.slint";
 import { WelcomeView } from "./welcome.slint";
+import { HomeView } from "./home.slint";
 
-export { DeviceRow, EventRow, FeatureRow, Theme, SplashWindow }
+export { BtCandidateRow, EventRow, FeatureRow, ProfileBadgeRow, Theme, SplashWindow }
 
 component SidebarNavItem {
     in property <string> label: "";
@@ -92,9 +91,10 @@ component SidebarNavItem {
     }
 }
 
-component PlannedFeatureCard {
+component PlannedModuleView {
     in property <string> title: "";
-    in property <string> capability: "";
+    in property <string> profile_tag: "";
+    in property <bool> supported: false;
     in property <string> description: "";
     in property <string> icon_commands: "";
 
@@ -150,7 +150,9 @@ component PlannedFeatureCard {
                         }
 
                         Text {
-                            text: "Planned feature plugin slot";
+                            text: root.supported
+                                ? "Bluetooth profile detected on your linked phone — ready to implement next"
+                                : "Bluetooth profile slot";
                             color: Theme.text_muted;
                             font-size: 12px;
                             font-weight: 600;
@@ -161,8 +163,8 @@ component PlannedFeatureCard {
                 VerticalLayout {
                     alignment: center;
                     StatusPill {
-                        label: root.capability;
-                        tone: Theme.accent;
+                        label: root.supported ? (root.profile_tag + " Detected") : root.profile_tag;
+                        tone: root.supported ? Theme.success : Theme.accent;
                     }
                 }
             }
@@ -212,19 +214,19 @@ export component MainWindow inherits Window {
     title: "RustLink";
     preferred-width: 1180px;
     preferred-height: 760px;
-    min-width: 940px;
-    min-height: 620px;
+    min-width: 960px;
+    min-height: 640px;
     background: Theme.bg_app;
     default-font-family: "Adwaita Sans";
 
     // Global shell state
-    in-out property <bool> is_entered: false;
-    in-out property <int> active_tab: 0; // 0: Devices, 1: Notifications, 2: Messages, 3: Files, 4: Clipboard, 5: Events, 6: Settings
+    in-out property <bool> is_phone_linked: false;
+    in-out property <int> active_tab: 0; // 0: Home, 1: Calls, 2: Messages, 3: Contacts, 4: Files, 5: Events, 6: Settings
     in-out property <bool> sidebar_collapsed: false;
     in-out property <bool> is_dark_mode <=> Theme.is_dark;
     in-out property <int> theme_preset <=> Theme.preset;
 
-    // Daemon & identity state
+    // Daemon & local host state
     in-out property <bool> daemon_online: false;
     in-out property <bool> embedded_daemon: true;
     in-out property <string> local_name: "Linux Desktop";
@@ -235,59 +237,89 @@ export component MainWindow inherits Window {
     in-out property <string> local_tcp_addr: "";
     in-out property <string> local_discovery_text: "disabled";
     in-out property <string> local_socket_path: "";
-    in-out property <int> connected_peers_count: 0;
-    in-out property <int> trusted_peers_count: 0;
 
-    // Interactive form & simulator state
-    in-out property <string> connect_address_input: "";
-    in-out property <string> ping_message_input: "Hello from RustLink";
-    in-out property <bool> simulator_running: false;
-    in-out property <string> simulator_port_text: "";
+    // Bluetooth controller & first-start linking state
+    in-out property <bool> bt_available: false;
+    in-out property <bool> bt_scanning: false;
+    in-out property <string> bt_adapter_name: "Bluetooth";
+    in-out property <string> bt_adapter_address: "";
+    in-out property <string> bt_service_uuid: "";
+    in-out property <bool> show_all_bt_devices: false;
+    in-out property <bool> is_linking: false;
+    in-out property <string> linking_address: "";
+    in-out property <image> qr_image;
+    in-out property <bool> has_qr_image: false;
+
+    // Linked phone live telemetry (Home page & sidebar card)
+    in-out property <string> linked_phone_name: "";
+    in-out property <string> linked_phone_address: "";
+    in-out property <bool> linked_phone_connected: false;
+    in-out property <bool> linked_phone_paired: false;
+    in-out property <bool> linked_phone_trusted: false;
+    in-out property <bool> linked_has_battery: false;
+    in-out property <int> linked_battery_percent: 0;
+    in-out property <string> linked_rssi_text: "";
+    in-out property <bool> linked_has_media: false;
+    in-out property <string> linked_media_status: "idle";
+    in-out property <string> linked_media_title: "";
+    in-out property <string> linked_media_artist: "";
+    in-out property <string> linked_media_album: "";
+    in-out property <bool> linked_has_hfp: false;
+    in-out property <bool> linked_has_pbap: false;
+    in-out property <bool> linked_has_map: false;
+    in-out property <bool> linked_has_opp: false;
+
+    // Feedback toast
     in-out property <string> notice_text: "";
     in-out property <bool> notice_is_error: false;
 
     // Models
-    in-out property <[DeviceRow]> devices: [];
+    in-out property <[BtCandidateRow]> bt_candidates: [];
+    in-out property <[ProfileBadgeRow]> linked_profile_badges: [];
     in-out property <[EventRow]> events: [];
     in-out property <[FeatureRow]> features: [];
 
-    // Rust callbacks
+    // Callbacks wired in Rust
     callback select_theme_preset(int);
     callback toggle_theme();
     callback refresh_requested();
-    callback connect_peer(string);
-    callback pair_device(string);
-    callback accept_pair(string);
-    callback reject_pair(string);
-    callback unpair_device(string);
-    callback ping_device(string, string);
-    callback start_simulator();
-    callback stop_simulator();
-    callback simulator_accept_desktop();
+    callback link_phone(string);
+    callback rescan_bluetooth();
+    callback toggle_show_all_devices();
+    callback reconnect_linked_phone();
+    callback disconnect_linked_phone();
+    callback switch_linked_phone();
+    callback linked_media_command(string);
     callback clear_events();
     callback dismiss_notice();
-    callback replay_welcome();
 
-    if !root.is_entered: WelcomeView {
+    if !root.is_phone_linked: WelcomeView {
         local_name: root.local_name;
-        local_fingerprint_short: root.local_fingerprint_short;
-        local_endpoint: root.local_tcp_addr;
-        daemon_online: root.daemon_online;
-        enter_workspace => { root.is_entered = true; }
-        enter_with_simulator => {
-            root.is_entered = true;
-            root.active_tab = 0;
-            root.start_simulator();
-        }
+        bt_adapter_address: root.bt_adapter_address;
+        bt_adapter_name: root.bt_adapter_name;
+        bt_available: root.bt_available;
+        bt_scanning: root.bt_scanning;
+        show_all_bt_devices: root.show_all_bt_devices;
+        is_linking: root.is_linking;
+        linking_address: root.linking_address;
+        status_banner: root.notice_text;
+        status_is_error: root.notice_is_error;
+        qr_image: root.qr_image;
+        has_qr_image: root.has_qr_image;
+        bt_candidates: root.bt_candidates;
+
+        link_phone(addr) => { root.link_phone(addr); }
+        rescan_bluetooth => { root.rescan_bluetooth(); }
+        toggle_show_all_devices => { root.toggle_show_all_devices(); }
         select_theme_preset(idx) => { root.select_theme_preset(idx); }
         toggle_theme => { root.toggle_theme(); }
     }
 
-    if root.is_entered: HorizontalLayout {
+    if root.is_phone_linked: HorizontalLayout {
         width: 100%;
         height: 100%;
 
-        // Collapsible Sidebar (matches Udeler Reborn rounded inner-edge rail)
+        // Collapsible Sidebar
         Rectangle {
             width: root.sidebar_collapsed ? 82px : 256px;
             horizontal-stretch: 0;
@@ -323,7 +355,7 @@ export component MainWindow inherits Window {
 
                     BrandLogo {
                         mark_size: 34px;
-                        font_size: 15px;
+                        font-size: 15px;
                     }
 
                     VerticalLayout {
@@ -406,20 +438,20 @@ export component MainWindow inherits Window {
                     spacing: 6px;
 
                     SidebarNavItem {
-                        label: "Devices";
-                        icon_commands: "M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z";
+                        label: "Home";
+                        icon_commands: "M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6";
                         active: root.active_tab == 0;
                         collapsed: root.sidebar_collapsed;
-                        badge_text: root.connected_peers_count > 0 ? "\{root.connected_peers_count}" : "";
+                        badge_text: root.linked_has_battery ? "\{root.linked_battery_percent}%" : "";
                         clicked => { root.active_tab = 0; }
                     }
 
                     SidebarNavItem {
-                        label: "Notifications";
-                        icon_commands: "M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9";
+                        label: "Calls";
+                        icon_commands: "M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z";
                         active: root.active_tab == 1;
                         collapsed: root.sidebar_collapsed;
-                        badge_text: "Next";
+                        badge_text: root.linked_has_hfp ? "HFP" : "Next";
                         clicked => { root.active_tab = 1; }
                     }
 
@@ -428,25 +460,25 @@ export component MainWindow inherits Window {
                         icon_commands: "M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z";
                         active: root.active_tab == 2;
                         collapsed: root.sidebar_collapsed;
-                        badge_text: "Next";
+                        badge_text: root.linked_has_map ? "MAP" : "Next";
                         clicked => { root.active_tab = 2; }
                     }
 
                     SidebarNavItem {
-                        label: "Photos & Files";
-                        icon_commands: "M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z";
+                        label: "Contacts";
+                        icon_commands: "M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z";
                         active: root.active_tab == 3;
                         collapsed: root.sidebar_collapsed;
-                        badge_text: "Next";
+                        badge_text: root.linked_has_pbap ? "PBAP" : "Next";
                         clicked => { root.active_tab = 3; }
                     }
 
                     SidebarNavItem {
-                        label: "Clipboard";
-                        icon_commands: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2";
+                        label: "Files";
+                        icon_commands: "M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z";
                         active: root.active_tab == 4;
                         collapsed: root.sidebar_collapsed;
-                        badge_text: "Next";
+                        badge_text: root.linked_has_opp ? "OPP" : "Next";
                         clicked => { root.active_tab = 4; }
                     }
 
@@ -470,7 +502,7 @@ export component MainWindow inherits Window {
 
                 Rectangle { vertical-stretch: 1; }
 
-                // Local Host Status Card (Bottom of Sidebar)
+                // Linked Phone Summary Card (Bottom of Sidebar)
                 if !root.sidebar_collapsed: Rectangle {
                     border-radius: 14px;
                     background: Theme.bg_card_secondary;
@@ -484,22 +516,25 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             alignment: space-between;
                             Text {
-                                text: root.local_name;
+                                text: root.linked_phone_name;
                                 color: Theme.text_primary;
                                 font-size: 13px;
                                 font-weight: 700;
                                 overflow: elide;
                             }
-                            Rectangle {
-                                width: 8px;
-                                height: 8px;
-                                border-radius: 4px;
-                                background: root.daemon_online ? Theme.success : Theme.warning;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 8px;
+                                    height: 8px;
+                                    border-radius: 4px;
+                                    background: root.linked_phone_connected ? Theme.success : Theme.warning;
+                                }
                             }
                         }
 
                         Text {
-                            text: root.local_fingerprint_short;
+                            text: root.linked_phone_address;
                             color: Theme.text_muted;
                             font-size: 11px;
                             font-weight: 600;
@@ -507,8 +542,12 @@ export component MainWindow inherits Window {
                         }
 
                         Text {
-                            text: "\{root.connected_peers_count} connected  •  \{root.trusted_peers_count} paired";
-                            color: Theme.accent;
+                            text: root.linked_phone_connected
+                                ? (root.linked_has_battery
+                                    ? "Bluetooth  •  Battery \{root.linked_battery_percent}%"
+                                    : "Connected via Bluetooth")
+                                : "Phone offline";
+                            color: root.linked_phone_connected ? Theme.accent : Theme.warning;
                             font-size: 11px;
                             font-weight: 700;
                         }
@@ -518,7 +557,7 @@ export component MainWindow inherits Window {
                 if !root.sidebar_collapsed: PillButton {
                     icon_commands: "M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15";
                     icon_color: Theme.accent;
-                    text: "Refresh Daemon";
+                    text: "Refresh Status";
                     clicked => { root.refresh_requested(); }
                 }
             }
@@ -533,7 +572,7 @@ export component MainWindow inherits Window {
                 padding: 28px;
                 spacing: 20px;
 
-                // Dismissible Notice Toast Banner
+                // Dismissible Notice Banner
                 if root.notice_text != "": Rectangle {
                     border-radius: 14px;
                     background: root.notice_is_error
@@ -570,323 +609,66 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // TAB 0: DEVICES & PAIRING
-                if root.active_tab == 0: VerticalLayout {
-                    spacing: 18px;
+                // TAB 0: HOME DASHBOARD
+                if root.active_tab == 0: HomeView {
+                    phone_name: root.linked_phone_name;
+                    phone_address: root.linked_phone_address;
+                    phone_connected: root.linked_phone_connected;
+                    phone_paired: root.linked_phone_paired;
+                    phone_trusted: root.linked_phone_trusted;
+                    has_battery: root.linked_has_battery;
+                    battery_percent: root.linked_battery_percent;
+                    rssi_text: root.linked_rssi_text;
+                    has_media: root.linked_has_media;
+                    media_status: root.linked_media_status;
+                    media_title: root.linked_media_title;
+                    media_artist: root.linked_media_artist;
+                    media_album: root.linked_media_album;
+                    has_hfp_calls: root.linked_has_hfp;
+                    has_pbap_contacts: root.linked_has_pbap;
+                    has_map_messages: root.linked_has_map;
+                    has_opp_files: root.linked_has_opp;
+                    profile_badges: root.linked_profile_badges;
 
-                    HorizontalLayout {
-                        alignment: space-between;
-                        spacing: 16px;
-
-                        VerticalLayout {
-                            spacing: 4px;
-                            Text {
-                                text: "Devices & Pairing";
-                                color: Theme.text_primary;
-                                font-size: 24px;
-                                font-weight: 800;
-                            }
-                            Text {
-                                text: "Connect over TLS 1.3, verify the 6-digit SAS code, and send live encrypted pings.";
-                                color: Theme.text_secondary;
-                                font-size: 13px;
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 10px;
-                            alignment: end;
-
-                            if !root.simulator_running: PrimaryGradientButton {
-                                btn_height: 42px;
-                                text: "Start Phone Simulator";
-                                icon_commands: "M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z";
-                                clicked => { root.start_simulator(); }
-                            }
-
-                            if root.simulator_running: SecondaryButton {
-                                btn_height: 42px;
-                                danger: true;
-                                text: "Stop Simulator (" + root.simulator_port_text + ")";
-                                icon_commands: "M6 18L18 6M6 6l12 12";
-                                clicked => { root.stop_simulator(); }
-                            }
-                        }
-                    }
-
-                    // Direct Connect + Ping Message Card
-                    Rectangle {
-                        border-radius: 16px;
-                        background: Theme.bg_card;
-                        border-width: 1px;
-                        border-color: Theme.border_subtle;
-                        drop-shadow-blur: 14px;
-                        drop-shadow-color: Theme.card_shadow_color;
-
-                        HorizontalLayout {
-                            padding: 16px;
-                            spacing: 12px;
-
-                            StyledTextInput {
-                                horizontal-stretch: 3;
-                                text <=> root.connect_address_input;
-                                placeholder: "Peer TCP address (e.g. 127.0.0.1:17162)";
-                                icon_commands: "M21 12a9 9 0 01-9 9m9-9a9 9 0 00-9-9m9 9H3";
-                                accepted => { root.connect_peer(root.connect_address_input); }
-                            }
-
-                            PrimaryGradientButton {
-                                btn_height: 44px;
-                                text: "Connect";
-                                clicked => { root.connect_peer(root.connect_address_input); }
-                            }
-
-                            StyledTextInput {
-                                horizontal-stretch: 2;
-                                text <=> root.ping_message_input;
-                                placeholder: "Ping message";
-                                icon_commands: "M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z";
-                            }
-                        }
-                    }
-
-                    // Empty State
-                    if root.devices.length == 0: Rectangle {
-                        border-radius: 18px;
-                        background: Theme.bg_card;
-                        border-width: 1px;
-                        border-color: Theme.border_subtle;
-
-                        VerticalLayout {
-                            padding: 40px;
-                            spacing: 12px;
-                            alignment: center;
-
-                            HorizontalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: 56px;
-                                    height: 56px;
-                                    border-radius: 16px;
-                                    background: Theme.accent.transparentize(0.84);
-                                    HorizontalLayout {
-                                        alignment: center;
-                                        VerticalLayout {
-                                            alignment: center;
-                                            SvgIcon {
-                                                commands: "M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z";
-                                                stroke_color: Theme.accent;
-                                                size: 26px;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            Text {
-                                text: "No devices connected yet";
-                                color: Theme.text_primary;
-                                font-size: 17px;
-                                font-weight: 800;
-                                horizontal-alignment: center;
-                            }
-
-                            Text {
-                                text: "Click Start Phone Simulator above to spin up a local simulated phone over TLS 1.3, or enter a LAN peer's IP:port.";
-                                color: Theme.text_secondary;
-                                font-size: 13px;
-                                horizontal-alignment: center;
-                                wrap: word-wrap;
-                            }
-                        }
-                    }
-
-                    // Connected / Discovered Device Cards
-                    for dev in root.devices: Rectangle {
-                        border-radius: 16px;
-                        background: Theme.bg_card;
-                        border-width: 1px;
-                        border-color: dev.pairing_state == "paired"
-                            ? Theme.success.transparentize(0.65)
-                            : Theme.border_subtle;
-                        drop-shadow-blur: 14px;
-                        drop-shadow-color: Theme.card_shadow_color;
-
-                        HorizontalLayout {
-                            padding: 18px;
-                            spacing: 16px;
-                            alignment: space-between;
-
-                            HorizontalLayout {
-                                spacing: 14px;
-                                horizontal-stretch: 1;
-
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: 46px;
-                                        height: 46px;
-                                        border-radius: 14px;
-                                        background: Theme.bg_card_secondary;
-                                        border-width: 1px;
-                                        border-color: Theme.border_subtle;
-
-                                        HorizontalLayout {
-                                            alignment: center;
-                                            VerticalLayout {
-                                                alignment: center;
-                                                SvgIcon {
-                                                    commands: "M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z";
-                                                    stroke_color: dev.status == "connected" ? Theme.success : Theme.text_muted;
-                                                    size: 22px;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                VerticalLayout {
-                                    spacing: 6px;
-                                    horizontal-stretch: 1;
-
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        alignment: start;
-
-                                        Text {
-                                            text: dev.name;
-                                            color: Theme.text_primary;
-                                            font-size: 16px;
-                                            font-weight: 800;
-                                            vertical-alignment: center;
-                                        }
-
-                                        StatusPill {
-                                            label: dev.status == "connected" ? "Connected"
-                                                : (dev.status == "discovered" ? "Discovered" : "Offline");
-                                            tone: dev.status == "connected" ? Theme.success
-                                                : (dev.status == "discovered" ? Theme.accent : Theme.text_muted);
-                                        }
-
-                                        StatusPill {
-                                            label: dev.pairing_state == "paired" ? "Paired"
-                                                : (dev.pairing_state == "pending_out" ? ("Verify SAS: " + dev.pairing_code)
-                                                : (dev.pairing_state == "pending_in" ? ("Incoming SAS: " + dev.pairing_code)
-                                                : "Unpaired"));
-                                            tone: dev.pairing_state == "paired" ? Theme.success
-                                                : (dev.pairing_state == "unpaired" ? Theme.text_muted : Theme.warning);
-                                        }
-                                    }
-
-                                    Text {
-                                        text: dev.device_type + "  •  " + dev.address + "  •  FP " + dev.fingerprint_short + dev.rtt_text;
-                                        color: Theme.text_secondary;
-                                        font-size: 12px;
-                                    }
-
-                                    Text {
-                                        text: "ID: " + dev.id;
-                                        color: Theme.text_muted;
-                                        font-size: 11px;
-                                    }
-                                }
-                            }
-
-                            // Device Actions
-                            HorizontalLayout {
-                                spacing: 8px;
-                                alignment: end;
-
-                                if dev.pairing_state == "unpaired": VerticalLayout {
-                                    alignment: center;
-                                    PrimaryGradientButton {
-                                        btn_height: 38px;
-                                        text: "Pair";
-                                        clicked => { root.pair_device(dev.id); }
-                                    }
-                                }
-
-                                if dev.pairing_state == "pending_out" && dev.is_simulator: VerticalLayout {
-                                    alignment: center;
-                                    PrimaryGradientButton {
-                                        btn_height: 38px;
-                                        text: "Accept on Phone Sim";
-                                        clicked => { root.simulator_accept_desktop(); }
-                                    }
-                                }
-
-                                if dev.pairing_state == "pending_in": HorizontalLayout {
-                                    spacing: 8px;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        PrimaryGradientButton {
-                                            btn_height: 38px;
-                                            text: "Accept";
-                                            clicked => { root.accept_pair(dev.id); }
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        SecondaryButton {
-                                            btn_height: 38px;
-                                            danger: true;
-                                            text: "Reject";
-                                            clicked => { root.reject_pair(dev.id); }
-                                        }
-                                    }
-                                }
-
-                                if dev.pairing_state == "paired": HorizontalLayout {
-                                    spacing: 8px;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        PrimaryGradientButton {
-                                            btn_height: 38px;
-                                            text: "Send Ping";
-                                            clicked => { root.ping_device(dev.id, root.ping_message_input); }
-                                        }
-                                    }
-                                    VerticalLayout {
-                                        alignment: center;
-                                        SecondaryButton {
-                                            btn_height: 38px;
-                                            text: "Unpair";
-                                            clicked => { root.unpair_device(dev.id); }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    reconnect_phone => { root.reconnect_linked_phone(); }
+                    disconnect_phone => { root.disconnect_linked_phone(); }
+                    switch_phone => { root.switch_linked_phone(); }
+                    refresh_phone => { root.refresh_requested(); }
+                    media_command(cmd) => { root.linked_media_command(cmd); }
+                    open_tab(idx) => { root.active_tab = idx; }
                 }
 
-                // TABS 1..4: PLANNED MODULAR FEATURE SLOTS
-                if root.active_tab == 1: PlannedFeatureCard {
-                    title: "Notifications";
-                    capability: "rustlink.notifications";
-                    icon_commands: "M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9";
-                    description: "Mirror Android and iOS notifications natively onto your Linux desktop over org.freedesktop.Notifications (zbus) with inline dismiss and quick-reply support.";
+                // TABS 1..4: ZERO-APP BLUETOOTH FEATURE SLOTS
+                if root.active_tab == 1: PlannedModuleView {
+                    title: "Phone Calls";
+                    profile_tag: "HFP";
+                    supported: root.linked_has_hfp;
+                    icon_commands: "M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z";
+                    description: "Dial numbers, answer incoming calls, hang up, and route live call audio through Linux over Bluetooth Hands-Free Profile (PipeWire Telephony) with zero phone app required.";
                 }
 
-                if root.active_tab == 2: PlannedFeatureCard {
+                if root.active_tab == 2: PlannedModuleView {
                     title: "Messages & SMS";
-                    capability: "rustlink.sms";
+                    profile_tag: "MAP";
+                    supported: root.linked_has_map;
                     icon_commands: "M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z";
-                    description: "Read recent SMS threads and send replies directly from Linux over the authenticated TLS 1.3 peer channel.";
+                    description: "List SMS inbox/sent folders, watch incoming messages in real time, and compose replies directly over Bluetooth Message Access Profile (org.bluez.obex).";
                 }
 
-                if root.active_tab == 3: PlannedFeatureCard {
-                    title: "Photos & File Transfer";
-                    capability: "rustlink.files";
+                if root.active_tab == 3: PlannedModuleView {
+                    title: "Contacts & Call History";
+                    profile_tag: "PBAP";
+                    supported: root.linked_has_pbap;
+                    icon_commands: "M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z";
+                    description: "Sync your phone's address book and recent incoming/outgoing/missed call history natively over Bluetooth Phonebook Access Profile (org.bluez.obex).";
+                }
+
+                if root.active_tab == 4: PlannedModuleView {
+                    title: "File Transfer";
+                    profile_tag: "OPP";
+                    supported: root.linked_has_opp;
                     icon_commands: "M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z";
-                    description: "Browse recent phone photos and stream chunked, SHA-256 verified files between Linux and mobile at full LAN speed.";
-                }
-
-                if root.active_tab == 4: PlannedFeatureCard {
-                    title: "Clipboard Sync";
-                    capability: "rustlink.clipboard";
-                    icon_commands: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2";
-                    description: "Two-way Wayland/X11 clipboard synchronization with size caps and sensitive-content filtering for password managers.";
+                    description: "Send photos, documents, and downloads directly to your linked phone or accept incoming transfers over Bluetooth Object Push Profile.";
                 }
 
                 // TAB 5: LIVE EVENTS
@@ -904,7 +686,7 @@ export component MainWindow inherits Window {
                                 font-weight: 800;
                             }
                             Text {
-                                text: "Real-time event feed subscribed over the rustlink-ipc Unix domain socket.";
+                                text: "Real-time BlueZ and daemon telemetry streamed over the local Unix socket.";
                                 color: Theme.text_secondary;
                                 font-size: 13px;
                             }
@@ -928,7 +710,7 @@ export component MainWindow inherits Window {
                             spacing: 8px;
 
                             if root.events.length == 0: Text {
-                                text: "No events recorded yet. Connect, pair, or ping a device to watch live events stream in.";
+                                text: "No events recorded yet. Battery updates, media changes, and connection activity will appear here live.";
                                 color: Theme.text_muted;
                                 font-size: 13px;
                             }
@@ -980,17 +762,17 @@ export component MainWindow inherits Window {
                                 font-weight: 800;
                             }
                             Text {
-                                text: "Appearance, cryptographic identity, transport endpoints, and registered feature modules.";
+                                text: "Appearance, linked Bluetooth phone, controller info, and cryptographic identity.";
                                 color: Theme.text_secondary;
                                 font-size: 13px;
                             }
                         }
 
-                        PillButton {
-                            icon_commands: "M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9";
-                            icon_color: Theme.accent;
-                            text: "Replay Welcome";
-                            clicked => { root.replay_welcome(); }
+                        SecondaryButton {
+                            btn_height: 38px;
+                            danger: true;
+                            text: "Unlink & Switch Phone";
+                            clicked => { root.switch_linked_phone(); }
                         }
                     }
 
@@ -1024,6 +806,30 @@ export component MainWindow inherits Window {
                                 select_preset(idx) => { root.select_theme_preset(idx); }
                                 toggle_dark => { root.toggle_theme(); }
                             }
+                        }
+                    }
+
+                    // Bluetooth Card
+                    Rectangle {
+                        border-radius: 16px;
+                        background: Theme.bg_card;
+                        border-width: 1px;
+                        border-color: Theme.border_subtle;
+
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 10px;
+
+                            Text {
+                                text: "Bluetooth Controller & Linked Phone";
+                                color: Theme.text_primary;
+                                font-size: 15px;
+                                font-weight: 800;
+                            }
+
+                            KeyValueRow { label: "Linked Phone"; value: root.linked_phone_name + " (" + root.linked_phone_address + ")"; }
+                            KeyValueRow { label: "Local Adapter"; value: root.bt_adapter_name + (root.bt_adapter_address != "" ? (" (" + root.bt_adapter_address + ")") : ""); }
+                            KeyValueRow { label: "RFCOMM Service UUID"; value: root.bt_service_uuid; }
                         }
                     }
 

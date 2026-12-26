@@ -18,8 +18,8 @@ use rustlink_crypto::{
     trust::VerificationOutcome,
 };
 use rustlink_ipc::{
-    BtStatusInfo, DaemonStatus, IpcError, IpcRequest, IpcResponse, IpcServer, read_message,
-    write_message,
+    BtStatusInfo, DaemonStatus, IpcError, IpcRequest, IpcResponse, IpcServer, LinkedPhoneInfo,
+    read_message, write_message,
 };
 use rustlink_protocol::{
     Capability, DeviceId, DeviceInfo, DiscoveryBeacon, PROTOCOL_VERSION, PacketPayload,
@@ -28,6 +28,7 @@ use rustlink_transport::{
     DiscoveryError, LanDiscovery, PeerEndpoint, PeerSession, TlsServer, TransportError,
     accept_tls_stream, connect_tls,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 use tokio::net::UnixStream;
@@ -74,12 +75,66 @@ struct ActiveSession {
     pending_pings: PendingPingMap,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredLinkedPhone {
+    address: BtAddress,
+    name: String,
+    linked_at_secs: u64,
+}
+
+#[derive(Debug)]
+struct LinkedPhoneStore {
+    path: PathBuf,
+    current: std::sync::RwLock<Option<StoredLinkedPhone>>,
+}
+
+impl LinkedPhoneStore {
+    fn open(path: PathBuf) -> Self {
+        let loaded = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<StoredLinkedPhone>(&raw).ok());
+        Self {
+            path,
+            current: std::sync::RwLock::new(loaded),
+        }
+    }
+
+    fn get(&self) -> Option<StoredLinkedPhone> {
+        self.current.read().ok().and_then(|g| g.clone())
+    }
+
+    fn set(&self, record: StoredLinkedPhone) -> Result<(), String> {
+        if let Some(parent) = self.path.parent()
+            && !parent.exists()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let json = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
+        std::fs::write(&self.path, json).map_err(|e| e.to_string())?;
+        if let Ok(mut guard) = self.current.write() {
+            *guard = Some(record);
+        }
+        Ok(())
+    }
+
+    fn clear(&self) -> Result<(), String> {
+        if self.path.exists() {
+            std::fs::remove_file(&self.path).map_err(|e| e.to_string())?;
+        }
+        if let Ok(mut guard) = self.current.write() {
+            *guard = None;
+        }
+        Ok(())
+    }
+}
+
 /// Shared state accessible to transport, discovery, and IPC tasks.
 #[derive(Debug)]
 struct DaemonState {
     config: DaemonConfig,
     identity: Arc<DeviceIdentity>,
     trust_store: TrustStore,
+    linked_phone: LinkedPhoneStore,
     devices: DeviceRegistry,
     features: FeatureRegistry,
     event_bus: EventBus,
@@ -119,6 +174,7 @@ impl DaemonState {
             trusted_peers,
             bluetooth_available: self.bluetooth.is_some(),
             bluetooth_rfcomm_registered: self.bluetooth_rfcomm_registered,
+            linked_phone: self.linked_phone.get().map(|p| p.address),
         }
     }
 
@@ -566,6 +622,9 @@ impl DaemonState {
                 self.ipc_bt_connect_rustlink(&address).await
             }
             IpcRequest::BtMedia { address, command } => self.ipc_bt_media(&address, command).await,
+            IpcRequest::BtGetLinkedPhone => self.ipc_bt_get_linked_phone().await,
+            IpcRequest::BtLinkPhone { address } => self.ipc_bt_link_phone(&address).await,
+            IpcRequest::BtUnlinkPhone => self.ipc_bt_unlink_phone(),
         }
     }
 
@@ -680,6 +739,95 @@ impl DaemonState {
                 message: format!("sent Bluetooth media command {command:?} to {address}"),
             },
             Err(err) => error_resp("bluetooth_error", err.to_string()),
+        }
+    }
+
+    async fn ipc_bt_get_linked_phone(&self) -> IpcResponse {
+        let Some(stored) = self.linked_phone.get() else {
+            return IpcResponse::BtLinkedPhone(None);
+        };
+        let live = match &self.bluetooth {
+            Some(bt) => bt.get_device(&stored.address).await.ok().flatten(),
+            None => None,
+        };
+        let name = live
+            .as_ref()
+            .map_or_else(|| stored.name.clone(), |d| d.name.clone());
+        IpcResponse::BtLinkedPhone(Some(LinkedPhoneInfo {
+            address: stored.address,
+            name,
+            linked_at_secs: stored.linked_at_secs,
+            live,
+        }))
+    }
+
+    async fn ipc_bt_link_phone(&self, address: &BtAddress) -> IpcResponse {
+        let Some(bt) = &self.bluetooth else {
+            return error_resp("bluetooth_unavailable", "Bluetooth adapter unavailable");
+        };
+
+        let existing = match bt.get_device(address).await {
+            Ok(Some(dev)) => dev,
+            Ok(None) => {
+                return error_resp("not_found", format!("Bluetooth device {address} not found"));
+            }
+            Err(err) => return error_resp("bluetooth_error", err.to_string()),
+        };
+
+        if !existing.paired
+            && let Err(err) = bt.pair_device(address).await
+        {
+            return error_resp("pair_failed", format!("Bluetooth pairing failed: {err}"));
+        }
+
+        if !existing.trusted {
+            let _ = bt.set_trusted(address, true).await;
+        }
+
+        if !existing.connected
+            && let Err(err) = bt.connect_device(address).await
+        {
+            return error_resp(
+                "connect_failed",
+                format!("Bluetooth connection failed: {err}"),
+            );
+        }
+
+        // Stop active scanning once the user has chosen and linked their phone.
+        let _ = bt.set_discovery(false).await;
+
+        let live = bt.get_device(address).await.ok().flatten();
+        let display_name = live
+            .as_ref()
+            .map_or_else(|| existing.name.clone(), |d| d.name.clone());
+
+        let linked_at_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+
+        let record = StoredLinkedPhone {
+            address: address.clone(),
+            name: display_name.clone(),
+            linked_at_secs,
+        };
+        if let Err(err) = self.linked_phone.set(record) {
+            return error_resp("storage_error", err);
+        }
+
+        IpcResponse::BtLinkedPhone(Some(LinkedPhoneInfo {
+            address: address.clone(),
+            name: display_name,
+            linked_at_secs,
+            live,
+        }))
+    }
+
+    fn ipc_bt_unlink_phone(&self) -> IpcResponse {
+        match self.linked_phone.clear() {
+            Ok(()) => IpcResponse::Ok {
+                message: "unlinked phone from RustLink".to_owned(),
+            },
+            Err(err) => error_resp("storage_error", err),
         }
     }
 
@@ -1002,6 +1150,7 @@ impl DaemonRuntime {
 
         let identity = Arc::new(DeviceIdentity::load_or_generate(&paths.identity_dir())?);
         let trust_store = TrustStore::open(paths.trust_store_file())?;
+        let linked_phone = LinkedPhoneStore::open(paths.linked_phone_file());
         let devices = DeviceRegistry::new();
         devices.seed_trusted(trust_store.list()?);
 
@@ -1024,6 +1173,7 @@ impl DaemonRuntime {
             config,
             identity: Arc::clone(&identity),
             trust_store,
+            linked_phone,
             devices,
             features,
             event_bus: EventBus::default(),

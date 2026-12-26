@@ -1,6 +1,8 @@
-import { Theme } from "./theme.slint";
+import { ScrollView } from "std-widgets.slint";
+import { BtCandidateRow, Theme } from "./theme.slint";
 import {
-    BrandMark,
+    BrandLogo,
+    PillButton,
     PrimaryGradientButton,
     SecondaryButton,
     StatusPill,
@@ -8,105 +10,61 @@ import {
     ThemeSwatchBar,
 } from "./components.slint";
 
-component HighlightTile {
-    in property <string> title: "";
-    in property <string> subtitle: "";
-    in property <string> icon_commands: "";
-    in property <color> tint: Theme.accent;
-
-    Rectangle {
-        border-radius: 16px;
-        background: Theme.bg_card;
-        border-width: 1px;
-        border-color: Theme.border_subtle;
-        drop-shadow-blur: 14px;
-        drop-shadow-color: Theme.card_shadow_color;
-
-        VerticalLayout {
-            padding: 18px;
-            spacing: 10px;
-
-            Rectangle {
-                width: 38px;
-                height: 38px;
-                border-radius: 11px;
-                background: root.tint.transparentize(0.84);
-                border-width: 1px;
-                border-color: root.tint.transparentize(0.60);
-
-                HorizontalLayout {
-                    alignment: center;
-                    VerticalLayout {
-                        alignment: center;
-                        SvgIcon {
-                            commands: root.icon_commands;
-                            stroke_color: root.tint;
-                            size: 18px;
-                        }
-                    }
-                }
-            }
-
-            Text {
-                text: root.title;
-                color: Theme.text_primary;
-                font-size: 14px;
-                font-weight: 800;
-            }
-
-            Text {
-                text: root.subtitle;
-                color: Theme.text_secondary;
-                font-size: 12px;
-                wrap: word-wrap;
-            }
-        }
-    }
-}
-
+/// First-start Bluetooth phone linking screen: scannable pairing QR on the left
+/// and live discovered / paired Bluetooth devices on the right so the user
+/// explicitly selects which phone to link with RustLink.
 export component WelcomeView {
     width: 100%;
     height: 100%;
 
-    in property <string> local_name: "Linux Desktop";
-    in property <string> local_fingerprint_short: "";
-    in property <string> local_endpoint: "";
-    in property <bool> daemon_online: false;
+    in property <string> local_name: "fedora";
+    in property <string> bt_adapter_address: "";
+    in property <string> bt_adapter_name: "Bluetooth";
+    in property <bool> bt_available: false;
+    in property <bool> bt_scanning: false;
+    in property <bool> show_all_bt_devices: false;
+    in property <bool> is_linking: false;
+    in property <string> linking_address: "";
+    in property <string> status_banner: "";
+    in property <bool> status_is_error: false;
+    in property <image> qr_image;
+    in property <bool> has_qr_image: false;
+    in property <[BtCandidateRow]> bt_candidates: [];
 
-    callback enter_workspace();
-    callback enter_with_simulator();
+    callback link_phone(string);
+    callback rescan_bluetooth();
+    callback toggle_show_all_devices();
     callback select_theme_preset(int);
     callback toggle_theme();
 
     VerticalLayout {
         width: 100%;
         height: 100%;
-        padding: 28px;
-        alignment: space-between;
+        padding: 26px;
+        spacing: 20px;
 
-        // Top Bar: Status Pill (Left) + Theme Swatches & Dark/Light Mode (Right)
+        // Top Bar: Brand + Live Scan Indicator (Left) | Theme Swatches + Dark/Light (Right)
         HorizontalLayout {
             alignment: space-between;
 
             HorizontalLayout {
-                spacing: 10px;
+                spacing: 14px;
                 alignment: start;
+
+                BrandLogo {
+                    mark_size: 36px;
+                    font_size: 16px;
+                }
 
                 VerticalLayout {
                     alignment: center;
                     StatusPill {
-                        label: root.daemon_online ? "Daemon Online · TLS 1.3" : "Starting Daemon";
-                        tone: root.daemon_online ? Theme.success : Theme.warning;
-                    }
-                }
-
-                if root.local_fingerprint_short != "": VerticalLayout {
-                    alignment: center;
-                    Text {
-                        text: root.local_name + "  •  " + root.local_fingerprint_short;
-                        color: Theme.text_muted;
-                        font-size: 12px;
-                        font-weight: 600;
+                        label: !root.bt_available
+                            ? "Bluetooth Unavailable"
+                            : (root.bt_scanning ? "Scanning Bluetooth..." : "Bluetooth Ready");
+                        tone: !root.bt_available
+                            ? Theme.danger
+                            : (root.bt_scanning ? Theme.accent : Theme.success);
                     }
                 }
             }
@@ -117,125 +75,419 @@ export component WelcomeView {
             }
         }
 
-        // Centered Balanced Hero
-        HorizontalLayout {
-            alignment: center;
+        // Inline feedback banner (pairing progress / errors)
+        if root.status_banner != "": Rectangle {
+            border-radius: 14px;
+            background: root.status_is_error
+                ? #ef444422
+                : Theme.accent.transparentize(0.84);
+            border-width: 1px;
+            border-color: root.status_is_error
+                ? #ef444466
+                : Theme.accent.transparentize(0.50);
 
-            VerticalLayout {
-                width: Math.min(820px, root.width - 56px);
-                spacing: 24px;
-                alignment: center;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 10px;
+                padding-bottom: 10px;
 
-                VerticalLayout {
-                    spacing: 14px;
-                    alignment: center;
-
-                    HorizontalLayout {
-                        alignment: center;
-                        BrandMark {
-                            size: 86px;
-                        }
-                    }
-
-                    HorizontalLayout {
-                        alignment: center;
-                        spacing: 7px;
-
-                        Text {
-                            text: "RUST";
-                            font-size: 32px;
-                            font-weight: 900;
-                            letter-spacing: 2px;
-                            color: Theme.text_primary;
-                        }
-
-                        Text {
-                            text: "LINK";
-                            font-size: 32px;
-                            font-weight: 900;
-                            letter-spacing: 2px;
-                            color: Theme.text_gradient;
-                        }
-                    }
-
-                    Text {
-                        text: "Your phone, natively on Linux.";
-                        color: Theme.text_primary;
-                        font-size: 20px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                    }
-
-                    Text {
-                        text: "Direct, end-to-end encrypted link over your local network. Zero cloud relays, zero background bloat, engineered in pure Rust.";
-                        color: Theme.text_secondary;
-                        font-size: 14px;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
-                    }
-                }
-
-                // Primary Actions
-                HorizontalLayout {
-                    alignment: center;
-                    spacing: 14px;
-
-                    PrimaryGradientButton {
-                        width: 210px;
-                        text: "Get Started";
-                        icon_commands: "M13 7l5 5m0 0l-5 5m5-5H6";
-                        clicked => { root.enter_workspace(); }
-                    }
-
-                    SecondaryButton {
-                        width: 225px;
-                        text: "Try Phone Simulator";
-                        icon_commands: "M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z";
-                        clicked => { root.enter_with_simulator(); }
-                    }
-                }
-
-                // Balanced 3-Column Feature Pillars
-                HorizontalLayout {
-                    spacing: 14px;
-
-                    HighlightTile {
-                        horizontal-stretch: 1;
-                        tint: Theme.success;
-                        icon_commands: "M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z";
-                        title: "Post-Quantum TLS 1.3";
-                        subtitle: "Mutual Ed25519 authentication with 6-digit SAS code verification and TOFU pinning.";
-                    }
-
-                    HighlightTile {
-                        horizontal-stretch: 1;
-                        tint: Theme.accent;
-                        icon_commands: "M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0";
-                        title: "Direct LAN Sync";
-                        subtitle: "Sub-millisecond local peer connections with automatic UDP LAN discovery.";
-                    }
-
-                    HighlightTile {
-                        horizontal-stretch: 1;
-                        tint: Theme.warning;
-                        icon_commands: "M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10";
-                        title: "Modular Features";
-                        subtitle: "Add notifications, clipboard, file transfers, media, and SMS cleanly one plugin at a time.";
-                    }
+                Text {
+                    text: root.status_banner;
+                    color: Theme.text_primary;
+                    font-size: 13px;
+                    font-weight: 600;
+                    wrap: word-wrap;
                 }
             }
         }
 
-        // Subtle Footer Telemetry
+        // Main Split Content: QR Code Card (Left) + Live Bluetooth Device Picker (Right)
         HorizontalLayout {
-            alignment: center;
-            Text {
-                text: root.local_endpoint != ""
-                    ? ("Listening on " + root.local_endpoint + "  •  Protocol v1  •  Ed25519 + X25519MLKEM768")
-                    : "Connecting to local rustlinkd...";
-                color: Theme.text_muted;
-                font-size: 11px;
-                font-weight: 600;
+            vertical-stretch: 1;
+            spacing: 22px;
+
+            // Left Column: QR Code & Pairing Guide
+            Rectangle {
+                width: 360px;
+                horizontal-stretch: 0;
+                border-radius: 20px;
+                background: Theme.bg_card;
+                border-width: 1px;
+                border-color: Theme.border_subtle;
+                drop-shadow-blur: 18px;
+                drop-shadow-color: Theme.card_shadow_color;
+
+                VerticalLayout {
+                    padding: 26px;
+                    spacing: 18px;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "Link your phone";
+                            color: Theme.text_primary;
+                            font-size: 22px;
+                            font-weight: 800;
+                        }
+                        Text {
+                            text: "Connect directly over Bluetooth — no Wi-Fi or phone app required for core features.";
+                            color: Theme.text_secondary;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    // Scannable QR Code Container (crisp white background for camera readability)
+                    HorizontalLayout {
+                        alignment: center;
+
+                        Rectangle {
+                            width: 226px;
+                            height: 226px;
+                            border-radius: 18px;
+                            background: #ffffff;
+                            border-width: 1px;
+                            border-color: Theme.border_subtle;
+                            drop-shadow-blur: 20px;
+                            drop-shadow-color: Theme.accent_glow;
+
+                            if root.has_qr_image: Image {
+                                x: 11px;
+                                y: 11px;
+                                width: 204px;
+                                height: 204px;
+                                source: root.qr_image;
+                                image-fit: contain;
+                            }
+
+                            if !root.has_qr_image: VerticalLayout {
+                                alignment: center;
+                                Text {
+                                    text: "Generating QR...";
+                                    color: #475569;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    // Concise 2-step guide
+                    VerticalLayout {
+                        spacing: 8px;
+
+                        Text {
+                            text: "1. Make sure Bluetooth is enabled on your phone.";
+                            color: Theme.text_secondary;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: "2. Choose your phone on the right to link it with RustLink (or scan this QR with RustLink Mobile).";
+                            color: Theme.text_secondary;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    // Local PC Bluetooth Controller Identity Card
+                    Rectangle {
+                        border-radius: 14px;
+                        background: Theme.bg_card_secondary;
+                        border-width: 1px;
+                        border-color: Theme.border_subtle;
+
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 12px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 36px;
+                                    height: 36px;
+                                    border-radius: 10px;
+                                    background: Theme.accent.transparentize(0.84);
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            SvgIcon {
+                                                commands: "M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z";
+                                                stroke_color: Theme.accent;
+                                                size: 18px;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 2px;
+                                alignment: center;
+
+                                Text {
+                                    text: "This PC: " + root.bt_adapter_name;
+                                    color: Theme.text_primary;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                }
+
+                                Text {
+                                    text: root.bt_adapter_address != ""
+                                        ? root.bt_adapter_address
+                                        : root.local_name;
+                                    color: Theme.text_muted;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right Column: Live Available Bluetooth Devices Picker
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 20px;
+                background: Theme.bg_card;
+                border-width: 1px;
+                border-color: Theme.border_subtle;
+                drop-shadow-blur: 18px;
+                drop-shadow-color: Theme.card_shadow_color;
+
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 16px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "Choose your phone";
+                                color: Theme.text_primary;
+                                font-size: 20px;
+                                font-weight: 800;
+                            }
+                            Text {
+                                text: "Select which Bluetooth device belongs to your phone. Already-paired devices will not be linked automatically until you pick one.";
+                                color: Theme.text_secondary;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+
+                            VerticalLayout {
+                                alignment: center;
+                                PillButton {
+                                    text: root.show_all_bt_devices ? "All Devices" : "Phones Only";
+                                    icon_commands: "M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z";
+                                    icon_color: Theme.accent;
+                                    clicked => { root.toggle_show_all_devices(); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                PillButton {
+                                    text: root.bt_scanning ? "Rescan" : "Scan Now";
+                                    icon_commands: "M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15";
+                                    icon_color: Theme.accent;
+                                    clicked => { root.rescan_bluetooth(); }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.border_subtle;
+                    }
+
+                    if root.bt_candidates.length == 0: VerticalLayout {
+                        vertical-stretch: 1;
+                        alignment: center;
+                        spacing: 12px;
+
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 58px;
+                                height: 58px;
+                                border-radius: 18px;
+                                background: Theme.accent.transparentize(0.84);
+                                HorizontalLayout {
+                                    alignment: center;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SvgIcon {
+                                            commands: "M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0";
+                                            stroke_color: Theme.accent;
+                                            size: 26px;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: root.bt_scanning
+                                ? "Looking for nearby Bluetooth phones..."
+                                : "No phones detected yet";
+                            color: Theme.text_primary;
+                            font-size: 16px;
+                            font-weight: 800;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: "Open Bluetooth settings on your phone so it becomes discoverable, or toggle \"All Devices\" above if your phone isn't tagged as a phone yet.";
+                            color: Theme.text_secondary;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            SecondaryButton {
+                                btn_height: 38px;
+                                text: "Show All Bluetooth Devices";
+                                clicked => { root.toggle_show_all_devices(); }
+                            }
+                        }
+                    }
+
+                    if root.bt_candidates.length > 0: ScrollView {
+                        vertical-stretch: 1;
+
+                        VerticalLayout {
+                            spacing: 10px;
+                            padding-right: 6px;
+
+                            for dev in root.bt_candidates: Rectangle {
+                                border-radius: 16px;
+                                background: Theme.bg_card_secondary;
+                                border-width: 1px;
+                                border-color: dev.connected
+                                    ? Theme.success.transparentize(0.60)
+                                    : Theme.border_subtle;
+
+                                HorizontalLayout {
+                                    padding: 16px;
+                                    spacing: 14px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        spacing: 14px;
+                                        horizontal-stretch: 1;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 44px;
+                                                height: 44px;
+                                                border-radius: 13px;
+                                                background: dev.is_phone
+                                                    ? Theme.accent.transparentize(0.84)
+                                                    : Theme.bg_card;
+                                                border-width: 1px;
+                                                border-color: Theme.border_subtle;
+
+                                                HorizontalLayout {
+                                                    alignment: center;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        SvgIcon {
+                                                            commands: dev.is_phone
+                                                                ? "M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"
+                                                                : "M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2z";
+                                                            stroke_color: dev.connected
+                                                                ? Theme.success
+                                                                : (dev.is_phone ? Theme.accent : Theme.text_muted);
+                                                            size: 20px;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            spacing: 5px;
+                                            horizontal-stretch: 1;
+
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                alignment: start;
+
+                                                Text {
+                                                    text: dev.name;
+                                                    color: Theme.text_primary;
+                                                    font-size: 15px;
+                                                    font-weight: 800;
+                                                    vertical-alignment: center;
+                                                }
+
+                                                StatusPill {
+                                                    label: dev.connected
+                                                        ? "Connected"
+                                                        : (dev.paired ? "Paired" : "Nearby");
+                                                    tone: dev.connected
+                                                        ? Theme.success
+                                                        : (dev.paired ? Theme.accent : Theme.warning);
+                                                }
+
+                                                if dev.battery_text != "": StatusPill {
+                                                    label: dev.battery_text;
+                                                    tone: Theme.success;
+                                                }
+                                            }
+
+                                            Text {
+                                                text: dev.address
+                                                    + "  •  " + dev.device_kind
+                                                    + (dev.rssi_text != "" ? ("  •  " + dev.rssi_text) : "");
+                                                color: Theme.text_secondary;
+                                                font-size: 12px;
+                                            }
+
+                                            if dev.profiles_summary != "": Text {
+                                                text: dev.profiles_summary;
+                                                color: Theme.text_muted;
+                                                font-size: 11px;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        PrimaryGradientButton {
+                                            btn_height: 38px;
+                                            enabled: !root.is_linking;
+                                            text: root.is_linking && root.linking_address == dev.address
+                                                ? "Linking..."
+                                                : (dev.paired ? "Link Phone" : "Pair & Link");
+                                            clicked => { root.link_phone(dev.address); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

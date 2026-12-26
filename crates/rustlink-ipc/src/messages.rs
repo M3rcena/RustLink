@@ -22,6 +22,16 @@ pub struct DaemonStatus {
     pub trusted_peers: usize,
     pub bluetooth_available: bool,
     pub bluetooth_rfcomm_registered: bool,
+    pub linked_phone: Option<BtAddress>,
+}
+
+/// Persisted phone selection combined with live BlueZ telemetry when available.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedPhoneInfo {
+    pub address: BtAddress,
+    pub name: String,
+    pub linked_at_secs: u64,
+    pub live: Option<BtDeviceInfo>,
 }
 
 /// Live Bluetooth controller and RustLink RFCOMM service status.
@@ -92,6 +102,11 @@ pub enum IpcRequest {
         address: BtAddress,
         command: BtMediaCommand,
     },
+    BtGetLinkedPhone,
+    BtLinkPhone {
+        address: BtAddress,
+    },
+    BtUnlinkPhone,
 }
 
 /// Reply or pushed event sent from `rustlinkd` over the IPC socket.
@@ -123,6 +138,7 @@ pub enum IpcResponse {
     BtStatus(BtStatusInfo),
     BtDevices(Vec<BtDeviceInfo>),
     BtDevice(BtDeviceInfo),
+    BtLinkedPhone(Option<LinkedPhoneInfo>),
     Error {
         code: String,
         message: String,

@@ -1,94 +1,18 @@
-use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
-use rustlink_core::{AppPaths, DaemonConfig, DeviceRecord, FeatureRegistry, LinkEvent};
-use rustlink_ipc::{DaemonStatus, IpcClient, IpcRequest, IpcResponse};
-use rustlink_protocol::{DeviceId, DeviceType};
+use rustlink_bluetooth::BtDeviceInfo;
+use rustlink_core::{AppPaths, DaemonConfig, FeatureRegistry, LinkEvent};
+use rustlink_ipc::{
+    BtStatusInfo, DaemonStatus, IpcClient, IpcRequest, IpcResponse, LinkedPhoneInfo,
+};
 use rustlinkd::{DaemonHandle, DaemonRuntime};
-use tempfile::TempDir;
 
 #[derive(Debug, Clone)]
 pub(crate) struct DaemonSnapshot {
     pub(crate) status: DaemonStatus,
-    pub(crate) devices: Vec<DeviceRecord>,
-}
-
-/// Optional in-process phone peer spawned from the UI for local pairing and ping tests.
-#[derive(Debug)]
-pub(crate) struct PhoneSimulator {
-    pub(crate) device_id: DeviceId,
-    pub(crate) tcp_addr: SocketAddr,
-    pub(crate) socket_path: PathBuf,
-    handle: Option<DaemonHandle>,
-    _temp_dir: TempDir,
-}
-
-impl PhoneSimulator {
-    pub(crate) async fn start() -> Result<Self, String> {
-        let temp_dir = TempDir::new().map_err(|err| format!("tempdir error: {err}"))?;
-        let paths = AppPaths::from_root(temp_dir.path());
-        let config = DaemonConfig {
-            device_name: "Pixel Simulator".to_owned(),
-            device_type: DeviceType::Phone,
-            listen_addr: IpAddr::from([127, 0, 0, 1]),
-            tcp_port: 0,
-            discovery_enabled: false,
-            bluetooth_enabled: false,
-            ..DaemonConfig::default()
-        };
-
-        let handle = DaemonRuntime::start(paths, config, FeatureRegistry::with_defaults())
-            .await
-            .map_err(|err| format!("failed to start phone simulator: {err}"))?;
-
-        Ok(Self {
-            device_id: handle.device_id(),
-            tcp_addr: handle.tcp_addr(),
-            socket_path: handle.socket_path().to_path_buf(),
-            handle: Some(handle),
-            _temp_dir: temp_dir,
-        })
-    }
-
-    pub(crate) async fn stop(mut self) {
-        if let Some(handle) = self.handle.take() {
-            handle.shutdown().await;
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct SimulatorSlot {
-    inner: Arc<Mutex<Option<PhoneSimulator>>>,
-}
-
-impl SimulatorSlot {
-    pub(crate) fn store(&self, sim: PhoneSimulator) -> (DeviceId, SocketAddr) {
-        let info = (sim.device_id, sim.tcp_addr);
-        if let Ok(mut guard) = self.inner.lock() {
-            *guard = Some(sim);
-        }
-        info
-    }
-
-    pub(crate) fn take(&self) -> Option<PhoneSimulator> {
-        self.inner.lock().ok().and_then(|mut guard| guard.take())
-    }
-
-    pub(crate) fn device_id(&self) -> Option<DeviceId> {
-        self.inner
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(|s| s.device_id))
-    }
-
-    pub(crate) fn socket_path(&self) -> Option<PathBuf> {
-        self.inner
-            .lock()
-            .ok()
-            .and_then(|guard| guard.as_ref().map(|s| s.socket_path.clone()))
-    }
+    pub(crate) bt_status: Option<BtStatusInfo>,
+    pub(crate) bt_devices: Vec<BtDeviceInfo>,
+    pub(crate) linked_phone: Option<LinkedPhoneInfo>,
 }
 
 /// Ensures a daemon is reachable on `paths.socket_path`, starting an embedded
@@ -126,17 +50,28 @@ pub(crate) async fn fetch_snapshot(socket_path: &Path) -> Result<DaemonSnapshot,
         other => return Err(format!("unexpected status reply: {other:?}")),
     };
 
-    let devices = match client
-        .request(&IpcRequest::ListDevices)
-        .await
-        .map_err(|err| err.to_string())?
-    {
-        IpcResponse::Devices(list) => list,
-        IpcResponse::Error { message, .. } => return Err(message),
-        other => return Err(format!("unexpected devices reply: {other:?}")),
+    // Bluetooth queries tolerate controllers being absent or disabled.
+    let bt_status = match client.request(&IpcRequest::BtStatus).await {
+        Ok(IpcResponse::BtStatus(info)) => Some(info),
+        _ => None,
     };
 
-    Ok(DaemonSnapshot { status, devices })
+    let bt_devices = match client.request(&IpcRequest::BtDevices).await {
+        Ok(IpcResponse::BtDevices(list)) => list,
+        _ => Vec::new(),
+    };
+
+    let linked_phone = match client.request(&IpcRequest::BtGetLinkedPhone).await {
+        Ok(IpcResponse::BtLinkedPhone(info)) => info,
+        _ => None,
+    };
+
+    Ok(DaemonSnapshot {
+        status,
+        bt_status,
+        bt_devices,
+        linked_phone,
+    })
 }
 
 pub(crate) async fn send_ipc(socket_path: &Path, req: IpcRequest) -> Result<IpcResponse, String> {
@@ -152,6 +87,20 @@ pub(crate) async fn send_ipc(socket_path: &Path, req: IpcRequest) -> Result<IpcR
 
 pub(crate) fn summarize_ipc_response(resp: &IpcResponse) -> String {
     match resp {
+        IpcResponse::BtLinkedPhone(Some(info)) => {
+            format!("Linked phone: {} ({})", info.name, info.address)
+        }
+        IpcResponse::BtLinkedPhone(None) => "Phone unlinked.".to_owned(),
+        IpcResponse::BtDevice(dev) => {
+            let state = if dev.connected {
+                "connected"
+            } else if dev.paired {
+                "paired"
+            } else {
+                "available"
+            };
+            format!("{} ({}) — {state}", dev.name, dev.address)
+        }
         IpcResponse::Connected { name, trusted, .. } => {
             let state = if *trusted { "paired" } else { "unpaired" };
             format!("Connected to {name} [{state}]")
