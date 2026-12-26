@@ -17,6 +17,8 @@ object Capabilities {
     const val PING = "rustlink.ping"
     const val TELEMETRY = "rustlink.telemetry"
     const val NOTIFICATIONS = "rustlink.notifications"
+    const val CALLS = "rustlink.calls"
+    const val SMS = "rustlink.sms"
 }
 
 val WireJson = Json {
@@ -47,8 +49,10 @@ data class WireDeviceInfo(
     @SerialName("protocol_version") val protocolVersion: Int = PROTOCOL_VERSION,
     @SerialName("tcp_port") val tcpPort: Int = 0,
     val capabilities: List<String> = listOf(
+        Capabilities.CALLS,
         Capabilities.NOTIFICATIONS,
         Capabilities.PING,
+        Capabilities.SMS,
         Capabilities.TELEMETRY,
     ),
 )
@@ -76,6 +80,27 @@ data class PhoneNotification(
     val dismissable: Boolean = true,
     @SerialName("app_icon_png") val appIconPng: String? = null,
     @SerialName("is_locked") val isLocked: Boolean = false,
+)
+
+@Serializable
+data class CallLogEntry(
+    val id: String,
+    val name: String = "",
+    val number: String = "",
+    val direction: String = "unknown",
+    @SerialName("duration_secs") val durationSecs: Long = 0,
+    @SerialName("timestamp_ms") val timestampMs: Long = 0,
+)
+
+@Serializable
+data class SmsThread(
+    @SerialName("thread_id") val threadId: String,
+    val address: String = "",
+    @SerialName("contact_name") val contactName: String = "",
+    val snippet: String = "",
+    @SerialName("timestamp_ms") val timestampMs: Long = 0,
+    val unread: Boolean = false,
+    val incoming: Boolean = true,
 )
 
 @Serializable

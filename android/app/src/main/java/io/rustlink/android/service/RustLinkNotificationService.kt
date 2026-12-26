@@ -1,28 +1,36 @@
 package io.rustlink.android.service
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Base64
+import android.util.Log
 import io.rustlink.android.protocol.PhoneNotification
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Mirrors live Android notifications (including app icons and password-locked /
- * hidden-content notifications) to RustLink Desktop and honors remote
- * dismiss/clear commands sent back from Linux.
+ * Mirrors live Android notifications (with real app names, launcher icons, and
+ * lock-screen / App Lock privacy redaction) to RustLink Desktop and honors
+ * remote dismiss/clear commands sent back from Linux.
  */
 class RustLinkNotificationService : NotificationListenerService() {
 
     private val iconCache = ConcurrentHashMap<String, String>()
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -37,9 +45,14 @@ class RustLinkNotificationService : NotificationListenerService() {
         super.onListenerDisconnected()
     }
 
-    override fun onNotificationPosted(sbn: StatusBarNotification) {
-        val mapped = toPhoneNotification(sbn) ?: return
+    override fun onNotificationPosted(sbn: StatusBarNotification, rankingMap: RankingMap?) {
+        instance = this
+        val mapped = toPhoneNotification(sbn, rankingMap) ?: return
         RustLinkState.notificationCallbacks?.onNotificationPosted(mapped)
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        onNotificationPosted(sbn, runCatching { currentRanking }.getOrNull())
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -47,7 +60,10 @@ class RustLinkNotificationService : NotificationListenerService() {
         RustLinkState.notificationCallbacks?.onNotificationRemoved(sbn.key)
     }
 
-    private fun toPhoneNotification(sbn: StatusBarNotification): PhoneNotification? {
+    private fun toPhoneNotification(
+        sbn: StatusBarNotification,
+        rankingMap: RankingMap?,
+    ): PhoneNotification? {
         if (sbn.packageName == packageName) return null
         val n = sbn.notification
         if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return null
@@ -62,40 +78,69 @@ class RustLinkNotificationService : NotificationListenerService() {
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
         val ticker = n.tickerText?.toString()?.trim().orEmpty()
 
-        val appLabel = runCatching {
-            val appInfo = packageManager.getApplicationInfo(sbn.packageName, 0)
-            packageManager.getApplicationLabel(appInfo).toString()
-        }.getOrElse { sbn.packageName }
+        val appLabel = resolveAppLabel(sbn.packageName)
 
-        // Detect password-locked / MIUI App Lock / sensitive hidden notifications.
-        // Instead of dropping notifications whose extras are redacted or empty,
-        // mirror them with the app icon and a "Content hidden" indicator.
+        // Check phone lock state + Android / MIUI notification privacy flags so
+        // hidden or lock-screen-redacted notifications NEVER leak content to PC.
+        val keyguard = getSystemService(KeyguardManager::class.java)
+        val phoneLocked = keyguard?.isKeyguardLocked == true || keyguard?.isDeviceLocked == true
+        val hidePrivateOnLockScreen = runCatching {
+            Settings.Secure.getInt(contentResolver, "lock_screen_allow_private_notifications", 1) == 0
+        }.getOrDefault(false)
+
+        val ranking = Ranking()
+        val hasRanking = rankingMap?.getRanking(sbn.key, ranking) == true
+        val rankingVis = if (hasRanking) ranking.lockscreenVisibilityOverride else Notification.VISIBILITY_PUBLIC
+        val channelVis = if (hasRanking) {
+            ranking.channel?.lockscreenVisibility ?: Notification.VISIBILITY_PUBLIC
+        } else {
+            Notification.VISIBILITY_PUBLIC
+        }
+
+        val isSecret = n.visibility == Notification.VISIBILITY_SECRET ||
+            rankingVis == Notification.VISIBILITY_SECRET ||
+            channelVis == Notification.VISIBILITY_SECRET
+
+        val isPrivate = n.visibility == Notification.VISIBILITY_PRIVATE ||
+            rankingVis == Notification.VISIBILITY_PRIVATE ||
+            channelVis == Notification.VISIBILITY_PRIVATE ||
+            n.publicVersion != null
+
+        val miuiHidden = runCatching {
+            extras.getBoolean("miui.hide_content", false) ||
+                extras.getBoolean("miui.hideContent", false) ||
+                extras.getBoolean("miui.is_private", false)
+        }.getOrDefault(false)
+
         val isEmptyContent = rawTitle.isEmpty() && rawText.isEmpty()
-        val isSecretVisibility = n.visibility == Notification.VISIBILITY_SECRET
         val lowerText = rawText.lowercase()
         val isRedactedPlaceholder = REDACTED_MARKERS.any { lowerText.contains(it) }
-        val isMiuiHiddenMessage = n.visibility == Notification.VISIBILITY_PRIVATE &&
-            (rawText.isEmpty() || lowerText == "you have a new message" || lowerText == "new notification")
 
-        val isLocked = isEmptyContent || isSecretVisibility || isRedactedPlaceholder || isMiuiHiddenMessage
+        val isLocked = isSecret ||
+            (phoneLocked && (hidePrivateOnLockScreen || isPrivate)) ||
+            miuiHidden ||
+            isEmptyContent ||
+            isRedactedPlaceholder
 
-        // Skip silent empty system notifications (e.g. Android System / System UI placeholders)
-        // when they carry no text and aren't user-app notifications.
+        // Skip silent empty OS service notifications that have no user content.
         if (isEmptyContent && isSystemNoisePackage(sbn.packageName)) {
             return null
         }
 
-        val finalTitle = when {
-            isLocked -> rawTitle.ifEmpty { appLabel }
-            rawTitle.isNotEmpty() -> rawTitle
-            else -> appLabel
+        val finalTitle = if (isLocked) {
+            appLabel
+        } else {
+            rawTitle.ifEmpty { appLabel }
         }
-        val finalBody = when {
-            isLocked -> rawText.ifEmpty { "Content hidden" }
-            rawText.isNotEmpty() -> rawText
-            subText.isNotEmpty() -> subText
-            ticker.isNotEmpty() && ticker != finalTitle -> ticker
-            else -> ""
+        val finalBody = if (isLocked) {
+            "Content hidden"
+        } else {
+            when {
+                rawText.isNotEmpty() -> rawText
+                subText.isNotEmpty() -> subText
+                ticker.isNotEmpty() && ticker != finalTitle -> ticker
+                else -> ""
+            }
         }
 
         val iconPng = resolveAppIconBase64(sbn)
@@ -113,12 +158,25 @@ class RustLinkNotificationService : NotificationListenerService() {
         )
     }
 
+    private fun resolveAppLabel(pkg: String): String = runCatching {
+        val appInfo = packageManager.getApplicationInfo(pkg, 0)
+        packageManager.getApplicationLabel(appInfo).toString().trim()
+    }.getOrNull()?.takeIf { it.isNotEmpty() } ?: fallbackPackageName(pkg)
+
+    private fun fallbackPackageName(pkg: String): String {
+        val seg = pkg.substringAfterLast('.').ifBlank { pkg }
+        return seg.replaceFirstChar { it.uppercaseChar() }
+    }
+
     private fun resolveAppIconBase64(sbn: StatusBarNotification): String? {
         val pkg = sbn.packageName
         iconCache[pkg]?.let { return it }
 
         val drawable = runCatching {
             packageManager.getApplicationIcon(pkg)
+        }.getOrNull() ?: runCatching {
+            val pkgCtx = createPackageContext(pkg, 0)
+            sbn.notification.smallIcon?.loadDrawable(pkgCtx)
         }.getOrNull() ?: runCatching {
             sbn.notification.smallIcon?.loadDrawable(this)
         }.getOrNull() ?: return null
@@ -131,17 +189,14 @@ class RustLinkNotificationService : NotificationListenerService() {
     }
 
     private fun encodeDrawableToPngBase64(drawable: Drawable): String? = runCatching {
-        val bitmap = if (drawable is BitmapDrawable && drawable.bitmap != null) {
-            Bitmap.createScaledBitmap(drawable.bitmap, ICON_SIZE_PX, ICON_SIZE_PX, true)
-        } else {
-            val out = Bitmap.createBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(out)
-            drawable.setBounds(0, 0, ICON_SIZE_PX, ICON_SIZE_PX)
-            drawable.draw(canvas)
-            out
-        }
+        val out = Bitmap.createBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        drawable.setBounds(0, 0, ICON_SIZE_PX, ICON_SIZE_PX)
+        drawable.draw(canvas)
+
         val baos = ByteArrayOutputStream(2048)
-        bitmap.compress(Bitmap.CompressFormat.PNG, 100, baos)
+        out.compress(Bitmap.CompressFormat.PNG, 100, baos)
+        out.recycle()
         val rawBytes = baos.toByteArray()
         if (rawBytes.size > MAX_ICON_RAW_BYTES) return null
         Base64.encodeToString(rawBytes, Base64.NO_WRAP)
@@ -151,9 +206,12 @@ class RustLinkNotificationService : NotificationListenerService() {
         pkg == "android" || pkg == "com.android.systemui" || pkg == "com.miui.securitycenter"
 
     companion object {
+        private const val TAG = "RustLinkNotif"
         private const val ICON_SIZE_PX = 48
         private const val MAX_ICON_RAW_BYTES = 20 * 1024
         private const val MAX_ICON_CACHE_ENTRIES = 80
+
+        private val mainHandler = Handler(Looper.getMainLooper())
 
         private val REDACTED_MARKERS = listOf(
             "content hidden",
@@ -180,21 +238,43 @@ class RustLinkNotificationService : NotificationListenerService() {
         fun snapshotActive(): List<PhoneNotification> {
             val svc = instance ?: return emptyList()
             return runCatching {
-                svc.activeNotifications.mapNotNull { svc.toPhoneNotification(it) }
+                val ranking = runCatching { svc.currentRanking }.getOrNull()
+                svc.activeNotifications.mapNotNull { svc.toPhoneNotification(it, ranking) }
             }.getOrDefault(emptyList())
         }
 
         fun dismissRemote(key: String) {
-            val svc = instance ?: return
-            runCatching { svc.cancelNotification(key) }
+            val svc = instance ?: run {
+                Log.w(TAG, "dismissRemote skipped: NotificationListenerService not bound")
+                return
+            }
+            mainHandler.post {
+                runCatching {
+                    val active = svc.activeNotifications.orEmpty()
+                    val matched = active.firstOrNull { it.key == key }
+                        ?: active.firstOrNull { it.key.startsWith(key) }
+                    if (matched != null) {
+                        svc.cancelNotification(matched.key)
+                    } else {
+                        svc.cancelNotification(key)
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "dismissRemote failed for key=$key: ${err.message}")
+                }
+            }
         }
 
         fun clearAllRemote() {
             val svc = instance ?: return
-            runCatching {
-                svc.activeNotifications
-                    .filter { it.isClearable && it.packageName != svc.packageName }
-                    .forEach { svc.cancelNotification(it.key) }
+            mainHandler.post {
+                runCatching {
+                    svc.activeNotifications
+                        .orEmpty()
+                        .filter { it.isClearable && it.packageName != svc.packageName }
+                        .forEach { svc.cancelNotification(it.key) }
+                }.onFailure { err ->
+                    Log.w(TAG, "clearAllRemote failed: ${err.message}")
+                }
             }
         }
     }

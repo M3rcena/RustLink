@@ -32,7 +32,7 @@ use rustlink_bluetooth::{
 };
 use rustlink_core::{AppPaths, DeviceRecord, LinkEvent, PairingState, PeerNotification};
 use rustlink_ipc::{IpcClient, IpcRequest, IpcResponse, LinkedPhoneInfo, PeerTelemetryInfo};
-use rustlink_protocol::{DeviceId, PhoneNotification};
+use rustlink_protocol::{CallDirection, CallLogEntry, DeviceId, PhoneNotification, SmsThread};
 use rustlinkd::DaemonHandle;
 use slint::{ComponentHandle, Image, ModelRc, VecModel, Weak};
 use tracing_subscriber::EnvFilter;
@@ -793,6 +793,8 @@ fn apply_snapshot_direct(
         snap.peer_telemetry.as_ref(),
     );
     apply_notifications(win, &snap.notifications, icon_cache);
+    apply_calls(win, &snap.calls);
+    apply_messages(win, &snap.messages);
     apply_pending_pairing(win, &snap.devices);
 }
 
@@ -989,8 +991,6 @@ fn apply_notifications(
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
 
     let mut cache_guard = icon_cache.lock().ok();
-    let mut call_previews: Vec<CallPreviewRow> = Vec::new();
-    let mut message_previews: Vec<MessagePreviewRow> = Vec::new();
 
     let rows: Vec<NotificationRow> = items
         .iter()
@@ -1008,41 +1008,6 @@ fn apply_notifications(
                     .and_then(|cache| cache.image_for(key, b64))
             });
 
-            if call_previews.len() < 3 && is_call_package(&n.package_name) {
-                let lower = format!("{} {}", n.title, n.body).to_lowercase();
-                let missed = lower.contains("missed");
-                call_previews.push(CallPreviewRow {
-                    name: if n.title.is_empty() {
-                        n.app_name.as_str().into()
-                    } else {
-                        n.title.as_str().into()
-                    },
-                    detail: if n.is_locked {
-                        "Content hidden".into()
-                    } else {
-                        n.body.as_str().into()
-                    },
-                    time_text: time_text.as_str().into(),
-                    missed,
-                });
-            }
-
-            if message_previews.len() < 3 && is_messaging_package(&n.package_name) {
-                message_previews.push(MessagePreviewRow {
-                    sender: if n.title.is_empty() || n.is_locked {
-                        n.app_name.as_str().into()
-                    } else {
-                        n.title.as_str().into()
-                    },
-                    snippet: if n.is_locked {
-                        "Content hidden".into()
-                    } else {
-                        n.body.as_str().into()
-                    },
-                    time_text: time_text.as_str().into(),
-                });
-            }
-
             NotificationRow {
                 id: n.id.as_str().into(),
                 source: n.app_name.as_str().into(),
@@ -1058,36 +1023,69 @@ fn apply_notifications(
         .collect();
 
     win.set_notifications(ModelRc::new(VecModel::from(rows)));
-    win.set_call_previews(ModelRc::new(VecModel::from(call_previews)));
-    win.set_message_previews(ModelRc::new(VecModel::from(message_previews)));
 }
 
-fn is_call_package(pkg: &str) -> bool {
-    matches!(
-        pkg,
-        "com.google.android.dialer"
-            | "com.android.dialer"
-            | "com.android.incallui"
-            | "com.android.phone"
-            | "com.android.contacts"
-            | "com.miui.phone"
-            | "com.samsung.android.dialer"
-    )
+fn apply_calls(win: &MainWindow, items: &[CallLogEntry]) {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+
+    let all_rows: Vec<CallPreviewRow> = items
+        .iter()
+        .map(|c| {
+            let dur = format_call_duration(c.duration_secs);
+            let detail = if dur.is_empty() {
+                c.direction.label().to_owned()
+            } else {
+                format!("{} · {dur}", c.direction.label())
+            };
+            CallPreviewRow {
+                name: c.name.as_str().into(),
+                detail: detail.into(),
+                time_text: format_relative_time(now_ms, c.timestamp_ms).into(),
+                missed: matches!(c.direction, CallDirection::Missed | CallDirection::Rejected),
+            }
+        })
+        .collect();
+
+    let preview_rows: Vec<CallPreviewRow> = all_rows.iter().take(3).cloned().collect();
+    win.set_call_previews(ModelRc::new(VecModel::from(preview_rows)));
+    win.set_all_calls(ModelRc::new(VecModel::from(all_rows)));
 }
 
-fn is_messaging_package(pkg: &str) -> bool {
-    matches!(
-        pkg,
-        "com.google.android.apps.messaging"
-            | "com.android.mms"
-            | "com.samsung.android.messaging"
-            | "com.whatsapp"
-            | "org.telegram.messenger"
-            | "org.thoughtcrime.securesms"
-            | "com.viber.voip"
-            | "com.facebook.orca"
-            | "com.discord"
-    )
+fn apply_messages(win: &MainWindow, items: &[SmsThread]) {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+
+    let all_rows: Vec<MessagePreviewRow> = items
+        .iter()
+        .map(|m| MessagePreviewRow {
+            sender: m.contact_name.as_str().into(),
+            snippet: m.snippet.as_str().into(),
+            time_text: format_relative_time(now_ms, m.timestamp_ms).into(),
+        })
+        .collect();
+
+    let preview_rows: Vec<MessagePreviewRow> = all_rows.iter().take(3).cloned().collect();
+    win.set_message_previews(ModelRc::new(VecModel::from(preview_rows)));
+    win.set_all_messages(ModelRc::new(VecModel::from(all_rows)));
+}
+
+fn format_call_duration(secs: u64) -> String {
+    if secs == 0 {
+        String::new()
+    } else if secs < 60 {
+        format!("{secs}s")
+    } else {
+        let mins = secs / 60;
+        let rem = secs % 60;
+        if rem == 0 {
+            format!("{mins}m")
+        } else {
+            format!("{mins}m {rem}s")
+        }
+    }
 }
 
 fn apply_pending_pairing(win: &MainWindow, devices: &[DeviceRecord]) {

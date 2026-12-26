@@ -3,7 +3,9 @@ use std::net::SocketAddr;
 use rustlink_bluetooth::{BtAdapterInfo, BtAddress, BtDeviceInfo, BtMediaCommand};
 use rustlink_core::{DeviceRecord, FeatureMetadata, LinkEvent, PeerNotification};
 use rustlink_crypto::CertFingerprint;
-use rustlink_protocol::{Capability, DeviceId, DeviceTelemetry, DeviceType};
+use rustlink_protocol::{
+    CallLogEntry, Capability, DeviceId, DeviceTelemetry, DeviceType, SmsThread,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -126,6 +128,10 @@ pub enum IpcRequest {
     },
     /// Clears all active notifications locally and requests clear on connected peers.
     ClearNotifications,
+    /// Lists recent call log entries synced from connected companion phones.
+    ListCalls,
+    /// Lists recent SMS conversation threads synced from connected companion phones.
+    ListMessages,
 }
 
 /// Reply or pushed event sent from `rustlinkd` over the IPC socket.
@@ -161,6 +167,8 @@ pub enum IpcResponse {
     HostTelemetry(DeviceTelemetry),
     PeerTelemetry(Option<PeerTelemetryInfo>),
     Notifications(Vec<PeerNotification>),
+    Calls(Vec<CallLogEntry>),
+    Messages(Vec<SmsThread>),
     Error {
         code: String,
         message: String,

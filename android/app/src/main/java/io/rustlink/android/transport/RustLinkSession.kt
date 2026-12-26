@@ -2,11 +2,13 @@ package io.rustlink.android.transport
 
 import android.os.Build
 import io.rustlink.android.crypto.DeviceIdentity
+import io.rustlink.android.protocol.CallLogEntry
 import io.rustlink.android.protocol.Capabilities
 import io.rustlink.android.protocol.DeviceTelemetry
 import io.rustlink.android.protocol.FeatureEnvelopeData
 import io.rustlink.android.protocol.FrameCodec
 import io.rustlink.android.protocol.PhoneNotification
+import io.rustlink.android.protocol.SmsThread
 import io.rustlink.android.protocol.WireDeviceInfo
 import io.rustlink.android.protocol.WireEnvelope
 import io.rustlink.android.protocol.WireJson
@@ -115,6 +117,28 @@ class RustLinkSession(
             capability = Capabilities.NOTIFICATIONS,
             action = "removed",
             body = buildJsonObject { put("id", id) },
+        )
+    }
+
+    @Throws(IOException::class)
+    fun sendCallsSync(calls: List<CallLogEntry>) {
+        sendFeature(
+            capability = Capabilities.CALLS,
+            action = "sync",
+            body = buildJsonObject {
+                put("calls", WireJson.encodeToJsonElement(calls))
+            },
+        )
+    }
+
+    @Throws(IOException::class)
+    fun sendMessagesSync(threads: List<SmsThread>) {
+        sendFeature(
+            capability = Capabilities.SMS,
+            action = "sync",
+            body = buildJsonObject {
+                put("threads", WireJson.encodeToJsonElement(threads))
+            },
         )
     }
 

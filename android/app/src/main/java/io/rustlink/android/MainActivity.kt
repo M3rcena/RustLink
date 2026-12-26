@@ -34,6 +34,7 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { _ ->
         refreshLocalState()
+        RustLinkService.refreshHost(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -136,6 +137,9 @@ class MainActivity : ComponentActivity() {
     private fun requestInitialPermissions() {
         val perms = buildList {
             add(Manifest.permission.CAMERA)
+            add(Manifest.permission.READ_CALL_LOG)
+            add(Manifest.permission.READ_SMS)
+            add(Manifest.permission.READ_CONTACTS)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 add(Manifest.permission.BLUETOOTH_CONNECT)
                 add(Manifest.permission.BLUETOOTH_SCAN)

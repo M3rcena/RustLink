@@ -11,9 +11,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.database.ContentObserver
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.provider.CallLog
+import android.provider.Telephony
 import androidx.core.app.NotificationCompat
 import io.rustlink.android.MainActivity
 import io.rustlink.android.R
@@ -63,10 +68,59 @@ class RustLinkService : Service() {
         }
     }
 
+    // Re-sync notifications when phone locks/unlocks so lock-screen privacy
+    // redaction updates immediately on the connected Linux PC.
+    private val screenLockReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val session = activeSession ?: return
+            scope.launch {
+                delay(250)
+                runCatching {
+                    session.sendNotificationSync(RustLinkNotificationService.snapshotActive())
+                }
+            }
+        }
+    }
+
+    private val callLogObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            val session = activeSession ?: return
+            scope.launch {
+                runCatching {
+                    session.sendCallsSync(PhoneDataReader.readRecentCalls(applicationContext))
+                }
+            }
+        }
+    }
+
+    private val smsObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            val session = activeSession ?: return
+            scope.launch {
+                runCatching {
+                    session.sendMessagesSync(PhoneDataReader.readSmsThreads(applicationContext))
+                }
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        registerReceiver(
+            screenLockReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            },
+        )
+        runCatching {
+            contentResolver.registerContentObserver(CallLog.Calls.CONTENT_URI, true, callLogObserver)
+        }
+        runCatching {
+            contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, smsObserver)
+        }
 
         RustLinkState.notificationCallbacks = object : RustLinkState.NotificationBridge {
             override fun onNotificationPosted(notification: PhoneNotification) {
@@ -112,6 +166,9 @@ class RustLinkService : Service() {
                         runCatching {
                             session.requestHostTelemetry()
                             session.sendTelemetryReport(currentPhoneTelemetry())
+                            session.sendNotificationSync(RustLinkNotificationService.snapshotActive())
+                            session.sendCallsSync(PhoneDataReader.readRecentCalls(applicationContext))
+                            session.sendMessagesSync(PhoneDataReader.readSmsThreads(applicationContext))
                         }
                     }
                 }
@@ -123,6 +180,9 @@ class RustLinkService : Service() {
     override fun onDestroy() {
         RustLinkState.notificationCallbacks = null
         runCatching { unregisterReceiver(batteryReceiver) }
+        runCatching { unregisterReceiver(screenLockReceiver) }
+        runCatching { contentResolver.unregisterContentObserver(callLogObserver) }
+        runCatching { contentResolver.unregisterContentObserver(smsObserver) }
         activeSession?.close()
         activeSession = null
         scope.cancel()
@@ -236,6 +296,14 @@ class RustLinkService : Service() {
             if (activeNotifs.isNotEmpty()) {
                 session.sendNotificationSync(activeNotifs)
             }
+            val recentCalls = PhoneDataReader.readRecentCalls(applicationContext)
+            if (recentCalls.isNotEmpty()) {
+                session.sendCallsSync(recentCalls)
+            }
+            val smsThreads = PhoneDataReader.readSmsThreads(applicationContext)
+            if (smsThreads.isNotEmpty()) {
+                session.sendMessagesSync(smsThreads)
+            }
         }
     }
 
@@ -324,6 +392,22 @@ class RustLinkService : Service() {
 
                 "clear" -> {
                     RustLinkNotificationService.clearAllRemote()
+                }
+            }
+
+            Capabilities.CALLS -> when (action) {
+                "request" -> {
+                    runCatching {
+                        session.sendCallsSync(PhoneDataReader.readRecentCalls(applicationContext))
+                    }
+                }
+            }
+
+            Capabilities.SMS -> when (action) {
+                "request" -> {
+                    runCatching {
+                        session.sendMessagesSync(PhoneDataReader.readSmsThreads(applicationContext))
+                    }
                 }
             }
         }

@@ -31,6 +31,7 @@ impl Capability {
     pub const NOTIFICATIONS: &'static str = "rustlink.notifications";
     pub const MEDIA: &'static str = "rustlink.media";
     pub const FILES: &'static str = "rustlink.files";
+    pub const CALLS: &'static str = "rustlink.calls";
     pub const SMS: &'static str = "rustlink.sms";
     pub const FIND_DEVICE: &'static str = "rustlink.find_device";
 
@@ -62,6 +63,14 @@ impl Capability {
 
     pub fn notifications() -> Self {
         Self(Self::NOTIFICATIONS.to_owned())
+    }
+
+    pub fn calls() -> Self {
+        Self(Self::CALLS.to_owned())
+    }
+
+    pub fn sms() -> Self {
+        Self(Self::SMS.to_owned())
     }
 
     pub fn as_str(&self) -> &str {

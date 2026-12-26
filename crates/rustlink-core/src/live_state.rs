@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use rustlink_protocol::{
-    Capability, DeviceId, DeviceTelemetry, MAX_ACTIVE_NOTIFICATIONS, PacketPayload,
-    PhoneNotification,
+    CallLogEntry, Capability, DeviceId, DeviceTelemetry, MAX_ACTIVE_NOTIFICATIONS,
+    MAX_CALL_LOG_ENTRIES, MAX_SMS_THREADS, PacketPayload, PhoneNotification, SmsThread,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -301,6 +301,212 @@ impl Feature for NotificationsFeature {
                         self.capability(),
                         "removed",
                         json!({ "id": payload.id.trim() }),
+                    );
+                    Ok(FeatureOutcome::Handled)
+                }
+                other => Err(FeatureError::UnsupportedAction {
+                    capability: self.capability().to_string(),
+                    action: other.to_owned(),
+                }),
+            }
+        })
+    }
+}
+
+/// Thread-safe bounded store of recent call log entries synced from companion phones.
+#[derive(Debug, Default, Clone)]
+pub struct CallLogStore {
+    inner: Arc<RwLock<HashMap<DeviceId, Vec<CallLogEntry>>>>,
+}
+
+impl CallLogStore {
+    pub fn replace_for_peer(&self, peer: DeviceId, mut entries: Vec<CallLogEntry>) {
+        entries.sort_by_key(|a| std::cmp::Reverse(a.timestamp_ms));
+        entries.truncate(MAX_CALL_LOG_ENTRIES);
+        if let Ok(mut guard) = self.inner.write() {
+            guard.insert(peer, entries);
+        }
+    }
+
+    pub fn clear_for_peer(&self, peer: &DeviceId) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.remove(peer);
+        }
+    }
+
+    pub fn list(&self) -> Vec<CallLogEntry> {
+        let Ok(guard) = self.inner.read() else {
+            return Vec::new();
+        };
+        let mut all: Vec<CallLogEntry> = guard.values().flatten().cloned().collect();
+        all.sort_by_key(|a| std::cmp::Reverse(a.timestamp_ms));
+        all.truncate(MAX_CALL_LOG_ENTRIES);
+        all
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CallsSyncPayload {
+    calls: Vec<CallLogEntry>,
+}
+
+/// Built-in `rustlink.calls` plugin receiving recent call log entries from phones.
+#[derive(Debug, Clone)]
+pub struct CallsFeature {
+    store: CallLogStore,
+}
+
+impl CallsFeature {
+    pub const fn new(store: CallLogStore) -> Self {
+        Self { store }
+    }
+}
+
+impl Feature for CallsFeature {
+    fn capability(&self) -> Capability {
+        Capability::calls()
+    }
+
+    fn name(&self) -> &'static str {
+        "Calls"
+    }
+
+    fn description(&self) -> &'static str {
+        "Recent incoming, outgoing, and missed call history sync"
+    }
+
+    fn handle_packet<'a>(
+        &'a self,
+        ctx: &'a FeatureContext,
+        peer: DeviceId,
+        action: &'a str,
+        body: &'a Value,
+    ) -> FeatureFuture<'a> {
+        Box::pin(async move {
+            match action {
+                "sync" => {
+                    let payload: CallsSyncPayload =
+                        serde_json::from_value(body.clone()).map_err(|err| {
+                            FeatureError::InvalidPayload {
+                                capability: self.capability().to_string(),
+                                reason: err.to_string(),
+                            }
+                        })?;
+                    let cleaned: Vec<CallLogEntry> = payload
+                        .calls
+                        .into_iter()
+                        .filter_map(CallLogEntry::sanitized)
+                        .collect();
+                    let count = cleaned.len();
+                    self.store.replace_for_peer(peer, cleaned);
+                    ctx.emit_feature_event(
+                        peer,
+                        self.capability(),
+                        "sync",
+                        json!({ "count": count }),
+                    );
+                    Ok(FeatureOutcome::Handled)
+                }
+                other => Err(FeatureError::UnsupportedAction {
+                    capability: self.capability().to_string(),
+                    action: other.to_owned(),
+                }),
+            }
+        })
+    }
+}
+
+/// Thread-safe bounded store of SMS conversation threads synced from companion phones.
+#[derive(Debug, Default, Clone)]
+pub struct SmsStore {
+    inner: Arc<RwLock<HashMap<DeviceId, Vec<SmsThread>>>>,
+}
+
+impl SmsStore {
+    pub fn replace_for_peer(&self, peer: DeviceId, mut threads: Vec<SmsThread>) {
+        threads.sort_by_key(|a| std::cmp::Reverse(a.timestamp_ms));
+        threads.truncate(MAX_SMS_THREADS);
+        if let Ok(mut guard) = self.inner.write() {
+            guard.insert(peer, threads);
+        }
+    }
+
+    pub fn clear_for_peer(&self, peer: &DeviceId) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.remove(peer);
+        }
+    }
+
+    pub fn list(&self) -> Vec<SmsThread> {
+        let Ok(guard) = self.inner.read() else {
+            return Vec::new();
+        };
+        let mut all: Vec<SmsThread> = guard.values().flatten().cloned().collect();
+        all.sort_by_key(|a| std::cmp::Reverse(a.timestamp_ms));
+        all.truncate(MAX_SMS_THREADS);
+        all
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SmsSyncPayload {
+    threads: Vec<SmsThread>,
+}
+
+/// Built-in `rustlink.sms` plugin receiving SMS conversations from phones.
+#[derive(Debug, Clone)]
+pub struct MessagesFeature {
+    store: SmsStore,
+}
+
+impl MessagesFeature {
+    pub const fn new(store: SmsStore) -> Self {
+        Self { store }
+    }
+}
+
+impl Feature for MessagesFeature {
+    fn capability(&self) -> Capability {
+        Capability::sms()
+    }
+
+    fn name(&self) -> &'static str {
+        "SMS Messages"
+    }
+
+    fn description(&self) -> &'static str {
+        "Real-time SMS inbox thread synchronization"
+    }
+
+    fn handle_packet<'a>(
+        &'a self,
+        ctx: &'a FeatureContext,
+        peer: DeviceId,
+        action: &'a str,
+        body: &'a Value,
+    ) -> FeatureFuture<'a> {
+        Box::pin(async move {
+            match action {
+                "sync" => {
+                    let payload: SmsSyncPayload =
+                        serde_json::from_value(body.clone()).map_err(|err| {
+                            FeatureError::InvalidPayload {
+                                capability: self.capability().to_string(),
+                                reason: err.to_string(),
+                            }
+                        })?;
+                    let cleaned: Vec<SmsThread> = payload
+                        .threads
+                        .into_iter()
+                        .filter_map(SmsThread::sanitized)
+                        .collect();
+                    let count = cleaned.len();
+                    self.store.replace_for_peer(peer, cleaned);
+                    ctx.emit_feature_event(
+                        peer,
+                        self.capability(),
+                        "sync",
+                        json!({ "count": count }),
                     );
                     Ok(FeatureOutcome::Handled)
                 }

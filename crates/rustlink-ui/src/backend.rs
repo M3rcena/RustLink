@@ -8,6 +8,7 @@ use rustlink_ipc::{
     BtStatusInfo, DaemonStatus, IpcClient, IpcRequest, IpcResponse, LinkedPhoneInfo,
     PeerTelemetryInfo,
 };
+use rustlink_protocol::{CallLogEntry, SmsThread};
 use rustlinkd::{DaemonHandle, DaemonRuntime};
 
 #[derive(Debug, Clone)]
@@ -19,6 +20,8 @@ pub(crate) struct DaemonSnapshot {
     pub(crate) linked_phone: Option<LinkedPhoneInfo>,
     pub(crate) peer_telemetry: Option<PeerTelemetryInfo>,
     pub(crate) notifications: Vec<PeerNotification>,
+    pub(crate) calls: Vec<CallLogEntry>,
+    pub(crate) messages: Vec<SmsThread>,
 }
 
 /// Ensures a daemon is reachable on `paths.socket_path`, starting an embedded
@@ -87,6 +90,16 @@ pub(crate) async fn fetch_snapshot(socket_path: &Path) -> Result<DaemonSnapshot,
         _ => Vec::new(),
     };
 
+    let calls = match client.request(&IpcRequest::ListCalls).await {
+        Ok(IpcResponse::Calls(list)) => list,
+        _ => Vec::new(),
+    };
+
+    let messages = match client.request(&IpcRequest::ListMessages).await {
+        Ok(IpcResponse::Messages(list)) => list,
+        _ => Vec::new(),
+    };
+
     Ok(DaemonSnapshot {
         status,
         devices,
@@ -95,6 +108,8 @@ pub(crate) async fn fetch_snapshot(socket_path: &Path) -> Result<DaemonSnapshot,
         linked_phone,
         peer_telemetry,
         notifications,
+        calls,
+        messages,
     })
 }
 
@@ -269,6 +284,20 @@ fn format_feature_event_parts(
             format!("{app}: {title}")
         };
         return ("NOTIFY", "info", detail);
+    }
+    if capability == "rustlink.calls" && action == "sync" {
+        let count = body
+            .get("count")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        return ("CALLS", "info", format!("Synced {count} recent calls"));
+    }
+    if capability == "rustlink.sms" && action == "sync" {
+        let count = body
+            .get("count")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        return ("SMS", "info", format!("Synced {count} SMS conversations"));
     }
     (
         "PLUGIN",

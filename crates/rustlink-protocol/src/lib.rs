@@ -1,17 +1,21 @@
 //! I/O-free wire protocol definitions and bounded frame codec for RustLink.
 
+pub mod calls;
 pub mod capability;
 pub mod device;
 pub mod discovery;
 pub mod frame;
+pub mod messages;
 pub mod notifications;
 pub mod packet;
 pub mod telemetry;
 
+pub use calls::{CallDirection, CallLogEntry, MAX_CALL_LOG_ENTRIES};
 pub use capability::{Capability, CapabilityError};
 pub use device::{DeviceId, DeviceIdError, DeviceInfo, DeviceType};
 pub use discovery::{BEACON_MAGIC, DiscoveryBeacon, MAX_BEACON_SIZE};
 pub use frame::{FRAME_HEADER_LEN, FrameError, MAX_FRAME_SIZE, decode_frame, encode_frame};
+pub use messages::{MAX_SMS_THREADS, SmsThread};
 pub use notifications::{MAX_ACTIVE_NOTIFICATIONS, PhoneNotification};
 pub use packet::{Envelope, PacketPayload};
 pub use telemetry::{DeviceTelemetry, PowerSource};

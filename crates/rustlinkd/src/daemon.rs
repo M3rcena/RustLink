@@ -10,9 +10,10 @@ use rustlink_bluetooth::{
     BluezManager, BtAddress, BtEvent, BtMediaCommand, RUSTLINK_BT_SERVICE_UUID, RfcommProfileServer,
 };
 use rustlink_core::{
-    AppPaths, ConfigError, DaemonConfig, DeviceRegistry, EventBus, FeatureContext, FeatureOutcome,
-    FeatureRegistry, LinkEvent, NotificationStore, NotificationsFeature, PairingState, PathsError,
-    TelemetryFeature, TelemetryStore, collect_host_telemetry,
+    AppPaths, CallLogStore, CallsFeature, ConfigError, DaemonConfig, DeviceRegistry, EventBus,
+    FeatureContext, FeatureOutcome, FeatureRegistry, LinkEvent, MessagesFeature, NotificationStore,
+    NotificationsFeature, PairingState, PathsError, SmsStore, TelemetryFeature, TelemetryStore,
+    collect_host_telemetry,
 };
 use rustlink_crypto::{
     CertFingerprint, DeviceIdentity, IdentityError, TrustError, TrustStore,
@@ -141,6 +142,8 @@ struct DaemonState {
     features: FeatureRegistry,
     telemetry_store: TelemetryStore,
     notification_store: NotificationStore,
+    call_log_store: CallLogStore,
+    sms_store: SmsStore,
     event_bus: EventBus,
     sessions: RwLock<HashMap<DeviceId, Arc<ActiveSession>>>,
     tcp_addr: SocketAddr,
@@ -365,6 +368,8 @@ impl DaemonState {
             self.devices.mark_disconnected(&peer_id);
             self.telemetry_store.remove(&peer_id);
             self.notification_store.clear_for_peer(&peer_id);
+            self.call_log_store.clear_for_peer(&peer_id);
+            self.sms_store.clear_for_peer(&peer_id);
             self.event_bus.publish(LinkEvent::DeviceDisconnected {
                 device_id: peer_id,
                 reason: disconnect_reason,
@@ -655,6 +660,8 @@ impl DaemonState {
             }
             IpcRequest::DismissNotification { id } => self.ipc_dismiss_notification(&id).await,
             IpcRequest::ClearNotifications => self.ipc_clear_notifications().await,
+            IpcRequest::ListCalls => IpcResponse::Calls(self.call_log_store.list()),
+            IpcRequest::ListMessages => IpcResponse::Messages(self.sms_store.list()),
         }
     }
 
@@ -1253,10 +1260,14 @@ impl DaemonRuntime {
 
         let telemetry_store = TelemetryStore::default();
         let notification_store = NotificationStore::default();
+        let call_log_store = CallLogStore::default();
+        let sms_store = SmsStore::default();
         features.register(Arc::new(TelemetryFeature::new(telemetry_store.clone())));
         features.register(Arc::new(NotificationsFeature::new(
             notification_store.clone(),
         )));
+        features.register(Arc::new(CallsFeature::new(call_log_store.clone())));
+        features.register(Arc::new(MessagesFeature::new(sms_store.clone())));
 
         let bind_addr = SocketAddr::new(config.listen_addr, config.tcp_port);
         let tls_server = TlsServer::bind(bind_addr, &identity).await?;
@@ -1282,6 +1293,8 @@ impl DaemonRuntime {
             features,
             telemetry_store,
             notification_store,
+            call_log_store,
+            sms_store,
             event_bus: EventBus::default(),
             sessions: RwLock::new(HashMap::new()),
             tcp_addr,
@@ -1705,6 +1718,20 @@ fn push_initial_telemetry(session: &Arc<ActiveSession>) {
         let _ = tx
             .send(PacketPayload::Feature {
                 capability: Capability::telemetry(),
+                action: "request".to_owned(),
+                body: serde_json::json!({}),
+            })
+            .await;
+        let _ = tx
+            .send(PacketPayload::Feature {
+                capability: Capability::calls(),
+                action: "request".to_owned(),
+                body: serde_json::json!({}),
+            })
+            .await;
+        let _ = tx
+            .send(PacketPayload::Feature {
+                capability: Capability::sms(),
                 action: "request".to_owned(),
                 body: serde_json::json!({}),
             })

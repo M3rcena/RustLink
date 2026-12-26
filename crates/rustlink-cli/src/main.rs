@@ -381,6 +381,35 @@ fn render_response(response: &IpcResponse, identity_only: bool) -> Result<(), St
                 write_stdout(out.trim_end())
             }
         }
+        IpcResponse::Calls(list) => {
+            if list.is_empty() {
+                write_stdout("No synced phone calls.")
+            } else {
+                let mut out = String::new();
+                for c in list {
+                    let _ = writeln!(
+                        out,
+                        "{} ({}) [{} · {}s]",
+                        c.name,
+                        c.number,
+                        c.direction.label(),
+                        c.duration_secs
+                    );
+                }
+                write_stdout(out.trim_end())
+            }
+        }
+        IpcResponse::Messages(list) => {
+            if list.is_empty() {
+                write_stdout("No synced SMS messages.")
+            } else {
+                let mut out = String::new();
+                for m in list {
+                    let _ = writeln!(out, "{} — {}", m.contact_name, m.snippet);
+                }
+                write_stdout(out.trim_end())
+            }
+        }
         IpcResponse::Ok { message } => write_stdout(message),
         IpcResponse::Subscribed => write_stdout("Subscribed to live events."),
         IpcResponse::Event(ev) => write_stdout(&format_event(ev)),

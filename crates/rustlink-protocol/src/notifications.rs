@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-/// Maximum UTF-8 byte length for a notification identifier.
-pub const MAX_NOTIFICATION_ID_LEN: usize = 128;
+/// Maximum UTF-8 byte length for a notification identifier (Android `sbn.key` values can exceed 128 bytes).
+pub const MAX_NOTIFICATION_ID_LEN: usize = 512;
 /// Maximum UTF-8 byte length for an app name or package identifier.
 pub const MAX_NOTIFICATION_APP_LEN: usize = 96;
 /// Maximum UTF-8 byte length for a notification title.
