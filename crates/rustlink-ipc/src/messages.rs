@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 
+use rustlink_bluetooth::{BtAdapterInfo, BtAddress, BtDeviceInfo, BtMediaCommand};
 use rustlink_core::{DeviceRecord, FeatureMetadata, LinkEvent};
 use rustlink_crypto::CertFingerprint;
 use rustlink_protocol::{Capability, DeviceId, DeviceType};
@@ -19,6 +20,16 @@ pub struct DaemonStatus {
     pub features: Vec<FeatureMetadata>,
     pub connected_peers: usize,
     pub trusted_peers: usize,
+    pub bluetooth_available: bool,
+    pub bluetooth_rfcomm_registered: bool,
+}
+
+/// Live Bluetooth controller and RustLink RFCOMM service status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BtStatusInfo {
+    pub adapter: BtAdapterInfo,
+    pub rfcomm_registered: bool,
+    pub service_uuid: String,
 }
 
 /// Control request sent from a local client (CLI or GUI) to `rustlinkd`.
@@ -57,6 +68,30 @@ pub enum IpcRequest {
     },
     /// Switches the IPC connection into a push stream of [`IpcResponse::Event`] frames.
     SubscribeEvents,
+    BtStatus,
+    BtScan {
+        enabled: bool,
+    },
+    BtDevices,
+    BtInspect {
+        address: BtAddress,
+    },
+    BtPair {
+        address: BtAddress,
+    },
+    BtConnect {
+        address: BtAddress,
+    },
+    BtDisconnect {
+        address: BtAddress,
+    },
+    BtConnectRustLink {
+        address: BtAddress,
+    },
+    BtMedia {
+        address: BtAddress,
+        command: BtMediaCommand,
+    },
 }
 
 /// Reply or pushed event sent from `rustlinkd` over the IPC socket.
@@ -85,6 +120,9 @@ pub enum IpcResponse {
     },
     Subscribed,
     Event(LinkEvent),
+    BtStatus(BtStatusInfo),
+    BtDevices(Vec<BtDeviceInfo>),
+    BtDevice(BtDeviceInfo),
     Error {
         code: String,
         message: String,

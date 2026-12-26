@@ -4,6 +4,7 @@ members = [
     "crates/rustlink-protocol",
     "crates/rustlink-crypto",
     "crates/rustlink-core",
+    "crates/rustlink-bluetooth",
     "crates/rustlink-transport",
     "crates/rustlink-ipc",
     "crates/rustlinkd",
@@ -24,6 +25,7 @@ repository = "https://github.com/m3rcena/RustLink"
 rustlink-protocol = { path = "crates/rustlink-protocol" }
 rustlink-crypto = { path = "crates/rustlink-crypto" }
 rustlink-core = { path = "crates/rustlink-core" }
+rustlink-bluetooth = { path = "crates/rustlink-bluetooth" }
 rustlink-transport = { path = "crates/rustlink-transport" }
 rustlink-ipc = { path = "crates/rustlink-ipc" }
 rustlinkd = { path = "crates/rustlinkd" }
@@ -37,6 +39,7 @@ tokio = { version = "1.55.0", default-features = false }
 tokio-util = { version = "0.7.20", default-features = false }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "logging"] }
 socket2 = { version = "0.6.7", default-features = false }
+zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
 bytes = { version = "1.12.2", default-features = false, features = ["std"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 

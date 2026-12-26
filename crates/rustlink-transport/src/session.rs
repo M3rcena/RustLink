@@ -12,6 +12,7 @@ use rustlink_crypto::{
 use rustlink_protocol::{Envelope, PacketPayload};
 use rustls_pki_types::ServerName;
 use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
@@ -21,6 +22,39 @@ use crate::codec::{CodecError, EnvelopeCodec};
 
 /// Maximum time allowed for TCP connect + TLS 1.3 handshake.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Marker trait for any underlying byte stream capable of carrying a RustLink
+/// TLS 1.3 session (TCP socket, Bluetooth RFCOMM socket, or in-memory duplex).
+pub trait PeerStream: AsyncRead + AsyncWrite + Unpin + Send {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> PeerStream for T {}
+
+/// Transport-level peer endpoint descriptor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PeerEndpoint {
+    Tcp(SocketAddr),
+    Bluetooth(String),
+}
+
+impl PeerEndpoint {
+    pub const fn as_tcp(&self) -> Option<SocketAddr> {
+        match self {
+            Self::Tcp(addr) => Some(*addr),
+            Self::Bluetooth(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for PeerEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Tcp(addr) => write!(f, "tcp://{addr}"),
+            Self::Bluetooth(mac) => write!(f, "bt://{mac}"),
+        }
+    }
+}
+
+type BoxedStream = Box<dyn PeerStream>;
 
 #[derive(Debug, Error)]
 pub enum TransportError {
@@ -73,8 +107,9 @@ impl TlsServer {
     pub async fn accept(&self) -> Result<PeerSession, TransportError> {
         let (tcp, peer_addr) = self.listener.accept().await?;
         let _ = tcp.set_nodelay(true);
+        let boxed: BoxedStream = Box::new(tcp);
 
-        let tls = timeout(HANDSHAKE_TIMEOUT, self.acceptor.accept(tcp))
+        let tls = timeout(HANDSHAKE_TIMEOUT, self.acceptor.accept(boxed))
             .await
             .map_err(|_| TransportError::HandshakeTimeout)??;
 
@@ -88,28 +123,61 @@ impl TlsServer {
 
         Ok(PeerSession::new(
             TlsStream::Server(tls),
-            peer_addr,
+            PeerEndpoint::Tcp(peer_addr),
             peer_fingerprint,
         ))
     }
 }
 
-/// Dials a remote peer over TCP and completes a TLS 1.3 mutual-authentication handshake.
-pub async fn connect_tls(
-    addr: SocketAddr,
+/// Performs a server-side TLS 1.3 mTLS handshake over any async byte stream
+/// (such as a BlueZ Bluetooth RFCOMM socket).
+pub async fn accept_tls_stream<S>(
+    stream: S,
+    endpoint: PeerEndpoint,
     identity: &DeviceIdentity,
-) -> Result<PeerSession, TransportError> {
+) -> Result<PeerSession, TransportError>
+where
+    S: PeerStream + 'static,
+{
+    let server_cfg = build_server_config(identity)?;
+    let acceptor = TlsAcceptor::from(server_cfg);
+    let boxed: BoxedStream = Box::new(stream);
+
+    let tls = timeout(HANDSHAKE_TIMEOUT, acceptor.accept(boxed))
+        .await
+        .map_err(|_| TransportError::HandshakeTimeout)??;
+
+    let peer_cert = tls
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(|certs| certs.first())
+        .ok_or(TransportError::MissingPeerCertificate)?;
+    let peer_fingerprint = CertFingerprint::from_cert_der(peer_cert.as_ref());
+
+    Ok(PeerSession::new(
+        TlsStream::Server(tls),
+        endpoint,
+        peer_fingerprint,
+    ))
+}
+
+/// Performs a client-side TLS 1.3 mTLS handshake over any async byte stream.
+pub async fn connect_tls_stream<S>(
+    stream: S,
+    endpoint: PeerEndpoint,
+    identity: &DeviceIdentity,
+) -> Result<PeerSession, TransportError>
+where
+    S: PeerStream + 'static,
+{
     let client_cfg = build_client_config(identity)?;
     let connector = TlsConnector::from(client_cfg);
     let server_name = ServerName::try_from("peer.rustlink.local")
         .map_err(|err| TransportError::InvalidServerName(err.to_string()))?;
+    let boxed: BoxedStream = Box::new(stream);
 
-    let tcp = timeout(HANDSHAKE_TIMEOUT, TcpStream::connect(addr))
-        .await
-        .map_err(|_| TransportError::HandshakeTimeout)??;
-    let _ = tcp.set_nodelay(true);
-
-    let tls = timeout(HANDSHAKE_TIMEOUT, connector.connect(server_name, tcp))
+    let tls = timeout(HANDSHAKE_TIMEOUT, connector.connect(server_name, boxed))
         .await
         .map_err(|_| TransportError::HandshakeTimeout)??;
 
@@ -123,36 +191,60 @@ pub async fn connect_tls(
 
     Ok(PeerSession::new(
         TlsStream::Client(tls),
-        addr,
+        endpoint,
         peer_fingerprint,
     ))
 }
 
+/// Dials a remote peer over TCP and completes a TLS 1.3 mutual-authentication handshake.
+pub async fn connect_tls(
+    addr: SocketAddr,
+    identity: &DeviceIdentity,
+) -> Result<PeerSession, TransportError> {
+    let tcp = timeout(HANDSHAKE_TIMEOUT, TcpStream::connect(addr))
+        .await
+        .map_err(|_| TransportError::HandshakeTimeout)??;
+    let _ = tcp.set_nodelay(true);
+    connect_tls_stream(tcp, PeerEndpoint::Tcp(addr), identity).await
+}
+
 /// Authenticated, encrypted, length-prefixed RustLink peer session over TLS 1.3.
-#[derive(Debug)]
 pub struct PeerSession {
-    framed: Framed<TlsStream<TcpStream>, EnvelopeCodec>,
-    peer_addr: SocketAddr,
+    framed: Framed<TlsStream<BoxedStream>, EnvelopeCodec>,
+    peer_endpoint: PeerEndpoint,
     peer_fingerprint: CertFingerprint,
     next_id: Arc<AtomicU64>,
 }
 
+impl fmt::Debug for PeerSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PeerSession")
+            .field("peer_endpoint", &self.peer_endpoint)
+            .field("peer_fingerprint", &self.peer_fingerprint)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PeerSession {
     fn new(
-        stream: TlsStream<TcpStream>,
-        peer_addr: SocketAddr,
+        stream: TlsStream<BoxedStream>,
+        peer_endpoint: PeerEndpoint,
         peer_fingerprint: CertFingerprint,
     ) -> Self {
         Self {
             framed: Framed::new(stream, EnvelopeCodec),
-            peer_addr,
+            peer_endpoint,
             peer_fingerprint,
             next_id: Arc::new(AtomicU64::new(1)),
         }
     }
 
-    pub const fn peer_addr(&self) -> SocketAddr {
-        self.peer_addr
+    pub const fn peer_endpoint(&self) -> &PeerEndpoint {
+        &self.peer_endpoint
+    }
+
+    pub const fn peer_addr(&self) -> Option<SocketAddr> {
+        self.peer_endpoint.as_tcp()
     }
 
     pub const fn peer_fingerprint(&self) -> CertFingerprint {
@@ -189,14 +281,18 @@ impl PeerSession {
 }
 
 /// Write half of a split [`PeerSession`].
-#[derive(Debug)]
 pub struct SessionWriter {
-    sink: SplitSink<Framed<TlsStream<TcpStream>, EnvelopeCodec>, Envelope>,
+    sink: SplitSink<Framed<TlsStream<BoxedStream>, EnvelopeCodec>, Envelope>,
     next_id: Arc<AtomicU64>,
 }
 
+impl fmt::Debug for SessionWriter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionWriter").finish_non_exhaustive()
+    }
+}
+
 impl SessionWriter {
-    /// Sends a typed payload wrapped in a fresh [`Envelope`].
     pub async fn send(&mut self, payload: PacketPayload) -> Result<u64, TransportError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let env = Envelope::new(id, payload);
@@ -204,7 +300,6 @@ impl SessionWriter {
         Ok(id)
     }
 
-    /// Closes the underlying TLS write half gracefully.
     pub async fn close(&mut self) -> Result<(), TransportError> {
         self.sink.close().await?;
         Ok(())
@@ -212,13 +307,17 @@ impl SessionWriter {
 }
 
 /// Read half of a split [`PeerSession`].
-#[derive(Debug)]
 pub struct SessionReader {
-    stream: SplitStream<Framed<TlsStream<TcpStream>, EnvelopeCodec>>,
+    stream: SplitStream<Framed<TlsStream<BoxedStream>, EnvelopeCodec>>,
+}
+
+impl fmt::Debug for SessionReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionReader").finish_non_exhaustive()
+    }
 }
 
 impl SessionReader {
-    /// Reads the next [`Envelope`], or `Ok(None)` on clean EOF.
     pub async fn recv(&mut self) -> Result<Option<Envelope>, TransportError> {
         match self.stream.next().await {
             Some(Ok(env)) => Ok(Some(env)),
@@ -292,6 +391,62 @@ mod tests {
                     assert!(matches!(join, Ok(Ok(()))));
                 }
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn mutual_tls13_over_generic_duplex_stream() {
+        let server_id = DeviceIdentity::generate(DeviceId::generate());
+        let client_id = DeviceIdentity::generate(DeviceId::generate());
+        assert!(server_id.is_ok() && client_id.is_ok());
+
+        if let (Ok(server_id), Ok(client_id)) = (server_id, client_id) {
+            let (srv_pipe, cli_pipe) = tokio::io::duplex(16 * 1024);
+
+            let srv = tokio::spawn(async move {
+                let mut session = accept_tls_stream(
+                    srv_pipe,
+                    PeerEndpoint::Bluetooth("AA:BB:CC:DD:EE:FF".to_owned()),
+                    &server_id,
+                )
+                .await?;
+                if let Some(env) = session.recv().await?
+                    && let PacketPayload::Ping { nonce, message } = env.payload
+                {
+                    session.send(PacketPayload::Pong { nonce, message }).await?;
+                }
+                Ok::<_, TransportError>(())
+            });
+
+            let cli = connect_tls_stream(
+                cli_pipe,
+                PeerEndpoint::Bluetooth("11:22:33:44:55:66".to_owned()),
+                &client_id,
+            )
+            .await;
+            assert!(cli.is_ok());
+            if let Ok(mut cli) = cli {
+                assert!(
+                    cli.send(PacketPayload::Ping {
+                        nonce: 42,
+                        message: Some("over-bluetooth".to_owned()),
+                    })
+                    .await
+                    .is_ok()
+                );
+                let reply = cli.recv().await;
+                assert!(matches!(
+                    reply,
+                    Ok(Some(Envelope {
+                        payload: PacketPayload::Pong {
+                            nonce: 42,
+                            ref message,
+                        },
+                        ..
+                    })) if message.as_deref() == Some("over-bluetooth")
+                ));
+            }
+            assert!(matches!(srv.await, Ok(Ok(()))));
         }
     }
 }

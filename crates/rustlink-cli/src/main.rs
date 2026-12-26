@@ -2,10 +2,12 @@ use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
+use rustlink_bluetooth::{BtAddress, BtDeviceInfo, BtMediaCommand};
 use rustlink_core::{AppPaths, DeviceStatus, LinkEvent, PairingState};
-use rustlink_ipc::{IpcClient, IpcRequest, IpcResponse};
+use rustlink_ipc::{BtStatusInfo, DaemonStatus, IpcClient, IpcRequest, IpcResponse};
 use rustlink_protocol::{Capability, DeviceId};
 use serde_json::Value;
 
@@ -35,58 +37,92 @@ enum Command {
     Status,
     /// Show local device ID and TLS certificate SHA-256 fingerprint.
     Identity,
-    /// List discovered, connected, and paired devices.
+    /// List discovered, connected, and paired RustLink peer devices.
     Devices,
     /// Directly connect to a peer over TLS 1.3 (`<ip>:<port>`).
-    Connect {
-        /// Peer TCP socket address (e.g. `127.0.0.1:17162`).
-        address: SocketAddr,
-    },
+    Connect { address: SocketAddr },
     /// Initiate cryptographic pairing with a peer and display the 6-digit SAS code.
-    Pair {
-        /// Target peer device ID.
-        device_id: DeviceId,
-    },
+    Pair { device_id: DeviceId },
     /// Accept an incoming pairing request after verifying the 6-digit SAS code.
-    Accept {
-        /// Requesting peer device ID.
-        device_id: DeviceId,
-    },
+    Accept { device_id: DeviceId },
     /// Reject an incoming pairing request.
     Reject {
-        /// Requesting peer device ID.
         device_id: DeviceId,
-        /// Optional reason sent to the peer.
         #[arg(long)]
         reason: Option<String>,
     },
     /// Revoke trust and unpair a device.
-    Unpair {
-        /// Peer device ID.
-        device_id: DeviceId,
-    },
+    Unpair { device_id: DeviceId },
     /// Send a real-time encrypted ping and measure round-trip latency.
     Ping {
-        /// Target paired peer device ID.
         device_id: DeviceId,
-        /// Optional message carried in the ping.
         #[arg(short, long)]
         message: Option<String>,
     },
     /// Send a raw feature action packet to a paired peer (for live feature testing).
     Feature {
-        /// Target paired peer device ID.
         device_id: DeviceId,
-        /// Capability identifier (e.g. `rustlink.ping`).
         capability: String,
-        /// Feature action name (e.g. `echo`).
         action: String,
-        /// JSON payload body (defaults to `{}`).
         #[arg(long, default_value = "{}")]
         body: String,
     },
-    /// Stream live daemon events in real time (Ctrl+C to stop).
+    /// Stream live daemon events (Wi-Fi + Bluetooth) in real time.
     Watch,
+    /// Manage Bluetooth connections, scanning, live telemetry, and RFCOMM links.
+    Bt {
+        #[command(subcommand)]
+        action: BtCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum BtCommand {
+    /// Show local Bluetooth adapter status and RustLink RFCOMM service UUID.
+    Status,
+    /// Scan for nearby Bluetooth phones and devices for N seconds.
+    Scan {
+        /// Scan duration in seconds before automatically stopping discovery.
+        #[arg(short, long, default_value_t = 8)]
+        seconds: u64,
+    },
+    /// List all Bluetooth devices with live battery, RSSI, and decoded profiles.
+    Devices,
+    /// Inspect full live telemetry (battery, RSSI, AVRCP media, profiles) for one MAC.
+    Inspect { address: BtAddress },
+    /// Pair and trust a Bluetooth phone/device via BlueZ.
+    Pair { address: BtAddress },
+    /// Connect standard Bluetooth profiles (Battery, HFP, A2DP, AVRCP) to a device.
+    Connect { address: BtAddress },
+    /// Disconnect a Bluetooth device.
+    Disconnect { address: BtAddress },
+    /// Open an encrypted RustLink TLS 1.3 session over Bluetooth RFCOMM.
+    Link { address: BtAddress },
+    /// Send a live AVRCP media control command to a connected Bluetooth phone.
+    Media {
+        address: BtAddress,
+        #[arg(value_enum)]
+        command: CliMediaCommand,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliMediaCommand {
+    Play,
+    Pause,
+    Next,
+    Previous,
+}
+
+impl From<CliMediaCommand> for BtMediaCommand {
+    fn from(value: CliMediaCommand) -> Self {
+        match value {
+            CliMediaCommand::Play => Self::Play,
+            CliMediaCommand::Pause => Self::Pause,
+            CliMediaCommand::Next => Self::Next,
+            CliMediaCommand::Previous => Self::Previous,
+        }
+    }
 }
 
 #[tokio::main]
@@ -118,13 +154,69 @@ async fn run(cli: Cli) -> Result<(), String> {
         )
     })?;
 
-    if matches!(cli.command, Command::Watch) {
-        return run_watch(&mut client, cli.json).await;
+    match cli.command {
+        Command::Watch => run_watch(&mut client, cli.json).await,
+        Command::Bt {
+            action: BtCommand::Scan { seconds },
+        } => run_bt_scan(&mut client, seconds, cli.json).await,
+        other => run_single_request(&mut client, other, cli.json).await,
+    }
+}
+
+async fn run_bt_scan(client: &mut IpcClient, seconds: u64, as_json: bool) -> Result<(), String> {
+    let start = client
+        .request(&IpcRequest::BtScan { enabled: true })
+        .await
+        .map_err(|err| err.to_string())?;
+    if let IpcResponse::Error { code, message } = start {
+        return Err(format!("[{code}] {message}"));
     }
 
-    let is_identity_cmd = matches!(cli.command, Command::Identity);
+    if !as_json {
+        write_stdout(&format!("Scanning Bluetooth for {seconds}s..."))?;
+    }
+    tokio::time::sleep(Duration::from_secs(seconds.clamp(1, 60))).await;
 
-    let request = match cli.command {
+    let _ = client.request(&IpcRequest::BtScan { enabled: false }).await;
+    let resp = client
+        .request(&IpcRequest::BtDevices)
+        .await
+        .map_err(|err| err.to_string())?;
+
+    if as_json {
+        let rendered = serde_json::to_string_pretty(&resp).map_err(|err| err.to_string())?;
+        return write_stdout(&rendered);
+    }
+    render_response(&resp, false)
+}
+
+async fn run_single_request(
+    client: &mut IpcClient,
+    cmd: Command,
+    as_json: bool,
+) -> Result<(), String> {
+    let is_identity_cmd = matches!(cmd, Command::Identity);
+    let request = command_to_request(cmd)?;
+
+    let response = client
+        .request(&request)
+        .await
+        .map_err(|err| err.to_string())?;
+
+    if as_json {
+        let rendered = serde_json::to_string_pretty(&response).map_err(|err| err.to_string())?;
+        write_stdout(&rendered)?;
+        if matches!(response, IpcResponse::Error { .. }) {
+            return Err("daemon returned error".to_owned());
+        }
+        return Ok(());
+    }
+
+    render_response(&response, is_identity_cmd)
+}
+
+fn command_to_request(cmd: Command) -> Result<IpcRequest, String> {
+    let req = match cmd {
         Command::Status | Command::Identity => IpcRequest::Status,
         Command::Devices => IpcRequest::ListDevices,
         Command::Connect { address } => IpcRequest::Connect { address },
@@ -149,24 +241,23 @@ async fn run(cli: Cli) -> Result<(), String> {
                 body: parsed_body,
             }
         }
+        Command::Bt { action } => match action {
+            BtCommand::Status => IpcRequest::BtStatus,
+            BtCommand::Devices => IpcRequest::BtDevices,
+            BtCommand::Inspect { address } => IpcRequest::BtInspect { address },
+            BtCommand::Pair { address } => IpcRequest::BtPair { address },
+            BtCommand::Connect { address } => IpcRequest::BtConnect { address },
+            BtCommand::Disconnect { address } => IpcRequest::BtDisconnect { address },
+            BtCommand::Link { address } => IpcRequest::BtConnectRustLink { address },
+            BtCommand::Media { address, command } => IpcRequest::BtMedia {
+                address,
+                command: command.into(),
+            },
+            BtCommand::Scan { .. } => unreachable!("handled above"),
+        },
         Command::Watch => unreachable!("handled above"),
     };
-
-    let response = client
-        .request(&request)
-        .await
-        .map_err(|err| err.to_string())?;
-
-    if cli.json {
-        let rendered = serde_json::to_string_pretty(&response).map_err(|err| err.to_string())?;
-        write_stdout(&rendered)?;
-        if matches!(response, IpcResponse::Error { .. }) {
-            return Err("daemon returned error".to_owned());
-        }
-        return Ok(());
-    }
-
-    render_response(&response, is_identity_cmd)
+    Ok(req)
 }
 
 async fn run_watch(client: &mut IpcClient, as_json: bool) -> Result<(), String> {
@@ -208,6 +299,9 @@ fn render_response(response: &IpcResponse, identity_only: bool) -> Result<(), St
     match response {
         IpcResponse::Status(status) => render_status(status, identity_only),
         IpcResponse::Devices(devices) => render_devices(devices),
+        IpcResponse::BtStatus(info) => render_bt_status(info),
+        IpcResponse::BtDevices(devices) => render_bt_devices(devices),
+        IpcResponse::BtDevice(dev) => render_bt_device_detail(dev),
         IpcResponse::Connected {
             device_id,
             name,
@@ -239,7 +333,7 @@ fn render_response(response: &IpcResponse, identity_only: bool) -> Result<(), St
     }
 }
 
-fn render_status(status: &rustlink_ipc::DaemonStatus, identity_only: bool) -> Result<(), String> {
+fn render_status(status: &DaemonStatus, identity_only: bool) -> Result<(), String> {
     if identity_only {
         return write_stdout(&format!(
             "Device ID:    {}\nDevice Name:  {}\nFingerprint:  {}\nShort ID:     {}",
@@ -250,6 +344,16 @@ fn render_status(status: &rustlink_ipc::DaemonStatus, identity_only: bool) -> Re
         ));
     }
 
+    let bt_state = if status.bluetooth_available {
+        if status.bluetooth_rfcomm_registered {
+            "active (BlueZ + RFCOMM ready)"
+        } else {
+            "active (BlueZ telemetry)"
+        }
+    } else {
+        "disabled / unavailable"
+    };
+
     let mut out = format!(
         "RustLink Daemon (protocol v{})\n\
          Device:       {} ({})\n\
@@ -257,6 +361,7 @@ fn render_status(status: &rustlink_ipc::DaemonStatus, identity_only: bool) -> Re
          Fingerprint:  {}\n\
          TLS Endpoint: {}\n\
          Discovery:    {}\n\
+         Bluetooth:    {}\n\
          Peers:        {} connected, {} paired\n\
          Features:",
         status.protocol_version,
@@ -268,6 +373,7 @@ fn render_status(status: &rustlink_ipc::DaemonStatus, identity_only: bool) -> Re
         status
             .discovery_port
             .map_or_else(|| "disabled".to_owned(), |p| format!("UDP :{p}")),
+        bt_state,
         status.connected_peers,
         status.trusted_peers,
     );
@@ -280,6 +386,124 @@ fn render_status(status: &rustlink_ipc::DaemonStatus, identity_only: bool) -> Re
         );
     }
     write_stdout(&out)
+}
+
+fn render_bt_status(info: &BtStatusInfo) -> Result<(), String> {
+    write_stdout(&format!(
+        "Bluetooth Controller ({})\n\
+         Address:      {}\n\
+         Name / Alias: {} ({})\n\
+         Powered:      {}\n\
+         Discovering:  {}\n\
+         Pairable:     {}\n\
+         RFCOMM Link:  {} ({})",
+        info.adapter.object_path,
+        info.adapter.address,
+        info.adapter.name,
+        info.adapter.alias,
+        info.adapter.powered,
+        info.adapter.discovering,
+        info.adapter.pairable,
+        if info.rfcomm_registered {
+            "registered"
+        } else {
+            "not registered"
+        },
+        info.service_uuid,
+    ))
+}
+
+fn render_bt_devices(devices: &[BtDeviceInfo]) -> Result<(), String> {
+    if devices.is_empty() {
+        return write_stdout("No Bluetooth devices found. Try `rustlink bt scan`.");
+    }
+    let mut out = String::new();
+    for dev in devices {
+        use std::fmt::Write as _;
+        let state = if dev.connected {
+            "connected"
+        } else if dev.paired {
+            "paired"
+        } else {
+            "discovered"
+        };
+        let kind = if dev.is_phone {
+            "phone"
+        } else {
+            dev.icon.as_deref().unwrap_or("device")
+        };
+        let batt = dev
+            .battery_percent
+            .map_or_else(|| "-".to_owned(), |b| format!("{b}%"));
+        let rssi = dev
+            .rssi
+            .map_or_else(|| "-".to_owned(), |r| format!("{r}dBm"));
+        let profiles: Vec<&str> = dev.profiles.iter().map(|p| p.label()).collect();
+        let prof_str = if profiles.is_empty() {
+            "-".to_owned()
+        } else {
+            profiles.join(", ")
+        };
+        let _ = writeln!(
+            out,
+            "{}  {:<24}  {:<12}  {:<10}  batt={:<4}  rssi={:<7}  [{}]",
+            dev.address, dev.name, kind, state, batt, rssi, prof_str
+        );
+    }
+    write_stdout(out.trim_end())
+}
+
+fn render_bt_device_detail(dev: &BtDeviceInfo) -> Result<(), String> {
+    let profiles: Vec<&str> = dev.profiles.iter().map(|p| p.label()).collect();
+    let media_summary = dev.media.as_ref().map_or_else(
+        || "none".to_owned(),
+        |m| {
+            format!(
+                "{} — {} / {} ({})",
+                m.status.as_deref().unwrap_or("unknown"),
+                m.title.as_deref().unwrap_or("-"),
+                m.artist.as_deref().unwrap_or("-"),
+                m.album.as_deref().unwrap_or("-"),
+            )
+        },
+    );
+
+    write_stdout(&format!(
+        "Bluetooth Device: {} ({})\n\
+         Address:         {}\n\
+         BlueZ Path:      {}\n\
+         Detected Phone:  {} (icon: {})\n\
+         State:           connected={} paired={} trusted={} blocked={}\n\
+         Live Battery:    {}\n\
+         Live Signal:     RSSI={}  TxPower={}\n\
+         Live Media:      {}\n\
+         RustLink RFCOMM: {}\n\
+         Profiles ({}):   {}",
+        dev.name,
+        dev.alias,
+        dev.address,
+        dev.object_path,
+        dev.is_phone,
+        dev.icon.as_deref().unwrap_or("-"),
+        dev.connected,
+        dev.paired,
+        dev.trusted,
+        dev.blocked,
+        dev.battery_percent
+            .map_or_else(|| "not reported".to_owned(), |b| format!("{b}%")),
+        dev.rssi
+            .map_or_else(|| "-".to_owned(), |r| format!("{r} dBm")),
+        dev.tx_power
+            .map_or_else(|| "-".to_owned(), |t| format!("{t} dBm")),
+        media_summary,
+        dev.has_rustlink_service,
+        profiles.len(),
+        if profiles.is_empty() {
+            "none".to_owned()
+        } else {
+            profiles.join(", ")
+        },
+    ))
 }
 
 fn render_devices(devices: &[rustlink_core::DeviceRecord]) -> Result<(), String> {
@@ -306,7 +530,7 @@ fn render_devices(devices: &[rustlink_core::DeviceRecord]) -> Result<(), String>
         };
         let addr = dev
             .address
-            .map_or_else(|| "-".to_owned(), |a| a.to_string());
+            .map_or_else(|| "bluetooth".to_owned(), |a| a.to_string());
         let rtt = dev
             .last_rtt_ms
             .map_or_else(String::new, |ms| format!(" ({ms}ms)"));
@@ -333,9 +557,10 @@ fn format_event(event: &LinkEvent) -> String {
         LinkEvent::DeviceConnected {
             device_id,
             name,
-            address,
+            transport,
             trusted,
-        } => format!("[connected]  {name} id={device_id} addr={address} trusted={trusted}"),
+            ..
+        } => format!("[connected]  {name} id={device_id} via={transport} trusted={trusted}"),
         LinkEvent::DeviceDisconnected { device_id, reason } => format!(
             "[disconnected] id={device_id} reason={}",
             reason.as_deref().unwrap_or("closed")
@@ -379,6 +604,23 @@ fn format_event(event: &LinkEvent) -> String {
             action,
             body,
         } => format!("[feature]    id={device_id} {capability}:{action} {body}"),
+        LinkEvent::BluetoothDeviceUpdated {
+            address,
+            name,
+            connected,
+            battery_percent,
+            rssi,
+            media_title,
+            ..
+        } => {
+            let batt = battery_percent.map_or_else(String::new, |b| format!(" batt={b}%"));
+            let sig = rssi.map_or_else(String::new, |r| format!(" rssi={r}dBm"));
+            let media = media_title
+                .as_deref()
+                .map_or_else(String::new, |t| format!(" media=\"{t}\""));
+            format!("[bt:update]  {name} ({address}) connected={connected}{batt}{sig}{media}")
+        }
+        LinkEvent::BluetoothDeviceRemoved { address } => format!("[bt:removed] {address}"),
     }
 }
 

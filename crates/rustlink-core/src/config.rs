@@ -29,6 +29,7 @@ pub struct DaemonConfig {
     pub tcp_port: u16,
     pub discovery_port: u16,
     pub discovery_enabled: bool,
+    pub bluetooth_enabled: bool,
     pub discovery_interval_secs: u64,
     pub heartbeat_interval_secs: u64,
     pub enabled_features: Vec<String>,
@@ -43,6 +44,7 @@ impl Default for DaemonConfig {
             tcp_port: DEFAULT_TCP_PORT,
             discovery_port: DEFAULT_DISCOVERY_PORT,
             discovery_enabled: true,
+            bluetooth_enabled: true,
             discovery_interval_secs: 5,
             heartbeat_interval_secs: 15,
             enabled_features: vec![Capability::PING.to_owned()],
@@ -84,17 +86,18 @@ impl DaemonConfig {
 }
 
 fn detect_hostname() -> String {
-    if let Ok(raw) = fs::read_to_string("/etc/hostname") {
-        let name = sanitize_device_name(&raw);
-        if !name.is_empty() {
-            return name;
+    for path in ["/proc/sys/kernel/hostname", "/etc/hostname"] {
+        if let Ok(raw) = fs::read_to_string(path) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return sanitize_device_name(trimmed);
+            }
         }
     }
-    if let Ok(env_host) = std::env::var("HOSTNAME") {
-        let name = sanitize_device_name(&env_host);
-        if !name.is_empty() {
-            return name;
-        }
+    if let Ok(env_host) = std::env::var("HOSTNAME")
+        && !env_host.trim().is_empty()
+    {
+        return sanitize_device_name(&env_host);
     }
     "Linux Desktop".to_owned()
 }

@@ -12,6 +12,7 @@ description = "Local Unix domain socket IPC protocol between rustlinkd and CLI/U
 workspace = true
 
 [dependencies]
+rustlink-bluetooth.workspace = true
 rustlink-core.workspace = true
 rustlink-crypto.workspace = true
 rustlink-protocol.workspace = true

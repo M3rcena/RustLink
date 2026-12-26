@@ -112,11 +112,11 @@ impl DeviceRegistry {
         entry.clone()
     }
 
-    /// Marks a peer as actively connected over TLS 1.3.
+    /// Marks a peer as actively connected over TLS 1.3 (TCP or Bluetooth RFCOMM).
     pub fn mark_connected(
         &self,
         info: &DeviceInfo,
-        address: SocketAddr,
+        address: Option<SocketAddr>,
         fingerprint: CertFingerprint,
         trusted: bool,
     ) -> DeviceRecord {
@@ -130,7 +130,7 @@ impl DeviceRegistry {
             device_id: info.id,
             name: info.name.clone(),
             device_type: info.device_type,
-            address: Some(address),
+            address,
             fingerprint: Some(fingerprint),
             capabilities: info.capabilities.clone(),
             status: DeviceStatus::Connected,
@@ -145,7 +145,9 @@ impl DeviceRegistry {
 
         entry.name.clone_from(&info.name);
         entry.device_type = info.device_type;
-        entry.address = Some(address);
+        if address.is_some() {
+            entry.address = address;
+        }
         entry.fingerprint = Some(fingerprint);
         entry.capabilities.clone_from(&info.capabilities);
         entry.status = DeviceStatus::Connected;

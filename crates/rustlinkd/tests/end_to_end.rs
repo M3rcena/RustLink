@@ -21,6 +21,7 @@ async fn spawn_test_daemon(
         listen_addr: IpAddr::from([127, 0, 0, 1]),
         tcp_port: 0,
         discovery_enabled: false,
+        bluetooth_enabled: false,
         ..DaemonConfig::default()
     };
     DaemonRuntime::start(

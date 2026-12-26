@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+rustlink-bluetooth.workspace = true
 rustlink-core.workspace = true
 rustlink-crypto.workspace = true
 rustlink-ipc.workspace = true

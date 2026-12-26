@@ -22,7 +22,8 @@ pub enum LinkEvent {
     DeviceConnected {
         device_id: DeviceId,
         name: String,
-        address: SocketAddr,
+        address: Option<SocketAddr>,
+        transport: String,
         trusted: bool,
     },
     DeviceDisconnected {
@@ -61,6 +62,20 @@ pub enum LinkEvent {
         capability: Capability,
         action: String,
         body: Value,
+    },
+    BluetoothDeviceUpdated {
+        address: String,
+        name: String,
+        is_phone: bool,
+        connected: bool,
+        paired: bool,
+        battery_percent: Option<u8>,
+        rssi: Option<i16>,
+        media_status: Option<String>,
+        media_title: Option<String>,
+    },
+    BluetoothDeviceRemoved {
+        address: String,
     },
 }
 

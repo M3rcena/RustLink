@@ -32,6 +32,7 @@ echo "==> Starting simulated Desktop and Phone daemons..."
     --listen 127.0.0.1 \
     --tcp-port 17261 \
     --no-discovery \
+    --no-bluetooth \
     >"$WORKDIR/desktop.log" 2>&1 &
 PID_DESKTOP=$!
 
@@ -42,6 +43,7 @@ PID_DESKTOP=$!
     --listen 127.0.0.1 \
     --tcp-port 17262 \
     --no-discovery \
+    --no-bluetooth \
     >"$WORKDIR/phone.log" 2>&1 &
 PID_PHONE=$!
 

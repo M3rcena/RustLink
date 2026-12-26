@@ -1,0 +1,20 @@
+[package]
+name = "rustlink-bluetooth"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Linux BlueZ Bluetooth transport, RFCOMM profile server, and live phone telemetry for RustLink"
+
+[lints]
+workspace = true
+
+[dependencies]
+futures-util.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
+tracing.workspace = true
+zbus.workspace = true

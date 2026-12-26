@@ -63,6 +63,10 @@ struct Args {
     #[arg(long)]
     no_discovery: bool,
 
+    /// Disable Linux BlueZ Bluetooth transport and telemetry.
+    #[arg(long)]
+    no_bluetooth: bool,
+
     /// Override IPC Unix socket path.
     #[arg(long)]
     socket: Option<PathBuf>,
@@ -121,6 +125,9 @@ async fn main() -> ExitCode {
     }
     if args.no_discovery {
         config.discovery_enabled = false;
+    }
+    if args.no_bluetooth {
+        config.bluetooth_enabled = false;
     }
 
     let features = FeatureRegistry::with_defaults();

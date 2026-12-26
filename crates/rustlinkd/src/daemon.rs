@@ -6,6 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use rustlink_bluetooth::{
+    BluezManager, BtAddress, BtEvent, BtMediaCommand, RUSTLINK_BT_SERVICE_UUID, RfcommProfileServer,
+};
 use rustlink_core::{
     AppPaths, ConfigError, DaemonConfig, DeviceRegistry, EventBus, FeatureContext, FeatureOutcome,
     FeatureRegistry, LinkEvent, PairingState, PathsError,
@@ -15,13 +18,15 @@ use rustlink_crypto::{
     trust::VerificationOutcome,
 };
 use rustlink_ipc::{
-    DaemonStatus, IpcError, IpcRequest, IpcResponse, IpcServer, read_message, write_message,
+    BtStatusInfo, DaemonStatus, IpcError, IpcRequest, IpcResponse, IpcServer, read_message,
+    write_message,
 };
 use rustlink_protocol::{
     Capability, DeviceId, DeviceInfo, DiscoveryBeacon, PROTOCOL_VERSION, PacketPayload,
 };
 use rustlink_transport::{
-    DiscoveryError, LanDiscovery, PeerSession, TlsServer, TransportError, connect_tls,
+    DiscoveryError, LanDiscovery, PeerEndpoint, PeerSession, TlsServer, TransportError,
+    accept_tls_stream, connect_tls,
 };
 use serde_json::Value;
 use thiserror::Error;
@@ -81,6 +86,8 @@ struct DaemonState {
     sessions: RwLock<HashMap<DeviceId, Arc<ActiveSession>>>,
     tcp_addr: SocketAddr,
     discovery_port: Option<u16>,
+    bluetooth: Option<BluezManager>,
+    bluetooth_rfcomm_registered: bool,
     ping_nonce: AtomicU64,
 }
 
@@ -110,6 +117,8 @@ impl DaemonState {
             features: self.features.list_metadata(),
             connected_peers,
             trusted_peers,
+            bluetooth_available: self.bluetooth.is_some(),
+            bluetooth_rfcomm_registered: self.bluetooth_rfcomm_registered,
         }
     }
 
@@ -172,6 +181,7 @@ impl DaemonState {
         mut session: PeerSession,
     ) -> Result<Arc<ActiveSession>, String> {
         let peer_addr = session.peer_addr();
+        let transport_label = session.peer_endpoint().to_string();
         let peer_fp = session.peer_fingerprint();
         let (peer_info, trusted) = self.exchange_hello(&mut session).await?;
 
@@ -197,13 +207,14 @@ impl DaemonState {
             device_id: peer_info.id,
             name: peer_info.name.clone(),
             address: peer_addr,
+            transport: transport_label.clone(),
             trusted,
         });
 
         tracing::info!(
             device_id = %peer_info.id,
             name = %peer_info.name,
-            %peer_addr,
+            transport = %transport_label,
             trusted,
             "peer TLS 1.3 session established"
         );
@@ -544,6 +555,131 @@ impl DaemonState {
                     .await
             }
             IpcRequest::SubscribeEvents => IpcResponse::Subscribed,
+            IpcRequest::BtStatus => self.ipc_bt_status().await,
+            IpcRequest::BtScan { enabled } => self.ipc_bt_scan(enabled).await,
+            IpcRequest::BtDevices => self.ipc_bt_devices().await,
+            IpcRequest::BtInspect { address } => self.ipc_bt_inspect(&address).await,
+            IpcRequest::BtPair { address } => self.ipc_bt_pair(&address).await,
+            IpcRequest::BtConnect { address } => self.ipc_bt_connect(&address).await,
+            IpcRequest::BtDisconnect { address } => self.ipc_bt_disconnect(&address).await,
+            IpcRequest::BtConnectRustLink { address } => {
+                self.ipc_bt_connect_rustlink(&address).await
+            }
+            IpcRequest::BtMedia { address, command } => self.ipc_bt_media(&address, command).await,
+        }
+    }
+
+    async fn ipc_bt_status(&self) -> IpcResponse {
+        let Some(bt) = &self.bluetooth else {
+            return error_resp(
+                "bluetooth_unavailable",
+                "Bluetooth is disabled or no BlueZ adapter is available",
+            );
+        };
+        match bt.adapter_info().await {
+            Ok(adapter) => IpcResponse::BtStatus(BtStatusInfo {
+                adapter,
+                rfcomm_registered: self.bluetooth_rfcomm_registered,
+                service_uuid: RUSTLINK_BT_SERVICE_UUID.to_owned(),
+            }),
+            Err(err) => error_resp("bluetooth_error", err.to_string()),
+        }
+    }
+
+    async fn ipc_bt_scan(&self, enabled: bool) -> IpcResponse {
+        let Some(bt) = &self.bluetooth else {
+            return error_resp("bluetooth_unavailable", "Bluetooth adapter unavailable");
+        };
+        match bt.set_discovery(enabled).await {
+            Ok(()) => IpcResponse::Ok {
+                message: if enabled {
+                    "Bluetooth discovery started".to_owned()
+                } else {
+                    "Bluetooth discovery stopped".to_owned()
+                },
+            },
+            Err(err) => error_resp("bluetooth_error", err.to_string()),
+        }
+    }
+
+    async fn ipc_bt_devices(&self) -> IpcResponse {
+        let Some(bt) = &self.bluetooth else {
+            return error_resp("bluetooth_unavailable", "Bluetooth adapter unavailable");
+        };
+        match bt.list_devices().await {
+            Ok(list) => IpcResponse::BtDevices(list),
+            Err(err) => error_resp("bluetooth_error", err.to_string()),
+        }
+    }
+
+    async fn ipc_bt_inspect(&self, address: &BtAddress) -> IpcResponse {
+        let Some(bt) = &self.bluetooth else {
+            return error_resp("bluetooth_unavailable", "Bluetooth adapter unavailable");
+        };
+        match bt.get_device(address).await {
+            Ok(Some(dev)) => IpcResponse::BtDevice(dev),
+            Ok(None) => error_resp("not_found", format!("Bluetooth device {address} not found")),
+            Err(err) => error_resp("bluetooth_error", err.to_string()),
+        }
+    }
+
+    async fn ipc_bt_pair(&self, address: &BtAddress) -> IpcResponse {
+        let Some(bt) = &self.bluetooth else {
+            return error_resp("bluetooth_unavailable", "Bluetooth adapter unavailable");
+        };
+        match bt.pair_device(address).await {
+            Ok(()) => IpcResponse::Ok {
+                message: format!("paired and trusted Bluetooth device {address}"),
+            },
+            Err(err) => error_resp("bluetooth_error", err.to_string()),
+        }
+    }
+
+    async fn ipc_bt_connect(&self, address: &BtAddress) -> IpcResponse {
+        let Some(bt) = &self.bluetooth else {
+            return error_resp("bluetooth_unavailable", "Bluetooth adapter unavailable");
+        };
+        match bt.connect_device(address).await {
+            Ok(()) => IpcResponse::Ok {
+                message: format!("connected Bluetooth device {address}"),
+            },
+            Err(err) => error_resp("bluetooth_error", err.to_string()),
+        }
+    }
+
+    async fn ipc_bt_disconnect(&self, address: &BtAddress) -> IpcResponse {
+        let Some(bt) = &self.bluetooth else {
+            return error_resp("bluetooth_unavailable", "Bluetooth adapter unavailable");
+        };
+        match bt.disconnect_device(address).await {
+            Ok(()) => IpcResponse::Ok {
+                message: format!("disconnected Bluetooth device {address}"),
+            },
+            Err(err) => error_resp("bluetooth_error", err.to_string()),
+        }
+    }
+
+    async fn ipc_bt_connect_rustlink(&self, address: &BtAddress) -> IpcResponse {
+        let Some(bt) = &self.bluetooth else {
+            return error_resp("bluetooth_unavailable", "Bluetooth adapter unavailable");
+        };
+        match bt.connect_rustlink_profile(address).await {
+            Ok(()) => IpcResponse::Ok {
+                message: format!("connected RustLink Bluetooth RFCOMM session to {address}"),
+            },
+            Err(err) => error_resp("bluetooth_error", err.to_string()),
+        }
+    }
+
+    async fn ipc_bt_media(&self, address: &BtAddress, command: BtMediaCommand) -> IpcResponse {
+        let Some(bt) = &self.bluetooth else {
+            return error_resp("bluetooth_unavailable", "Bluetooth adapter unavailable");
+        };
+        match bt.media_command(address, command).await {
+            Ok(()) => IpcResponse::Ok {
+                message: format!("sent Bluetooth media command {command:?} to {address}"),
+            },
+            Err(err) => error_resp("bluetooth_error", err.to_string()),
         }
     }
 
@@ -873,24 +1009,16 @@ impl DaemonRuntime {
         let tls_server = TlsServer::bind(bind_addr, &identity).await?;
         let tcp_addr = tls_server.local_addr()?;
 
-        let discovery = if config.discovery_enabled {
-            match LanDiscovery::bind(config.discovery_port, identity.device_id()) {
-                Ok(disc) => Some(Arc::new(disc)),
-                Err(err) => {
-                    tracing::warn!(
-                        port = config.discovery_port,
-                        %err,
-                        "UDP discovery bind failed; continuing without LAN discovery"
-                    );
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        let discovery = init_discovery(
+            config.discovery_enabled,
+            config.discovery_port,
+            identity.device_id(),
+        );
         let discovery_port = discovery.as_ref().map(|d| d.port());
 
         let ipc_server = IpcServer::bind(&paths.socket_path)?;
+        let (bluetooth, rfcomm_server) = init_bluetooth(config.bluetooth_enabled).await;
+        let bluetooth_rfcomm_registered = rfcomm_server.is_some();
 
         let state = Arc::new(DaemonState {
             config,
@@ -902,6 +1030,8 @@ impl DaemonRuntime {
             sessions: RwLock::new(HashMap::new()),
             tcp_addr,
             discovery_port,
+            bluetooth: bluetooth.clone(),
+            bluetooth_rfcomm_registered,
             ping_nonce: AtomicU64::new(0),
         });
 
@@ -919,6 +1049,29 @@ impl DaemonRuntime {
             Arc::clone(&state),
             shutdown_rx.clone(),
         ));
+
+        if let Some(rfcomm) = rfcomm_server {
+            tasks.push(spawn_bt_rfcomm_loop(
+                rfcomm,
+                Arc::clone(&state),
+                shutdown_rx.clone(),
+            ));
+        }
+
+        if let Some(bt) = bluetooth {
+            match bt.spawn_watcher().await {
+                Ok(rx) => {
+                    tasks.push(spawn_bt_event_bridge(
+                        rx,
+                        Arc::clone(&state),
+                        shutdown_rx.clone(),
+                    ));
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "failed to subscribe to BlueZ D-Bus signals");
+                }
+            }
+        }
 
         if let Some(disc) = discovery {
             tasks.push(spawn_discovery_recv_loop(
@@ -1130,6 +1283,137 @@ fn spawn_discovery_broadcast_loop(
                     );
                     if let Err(err) = discovery.broadcast(&beacon).await {
                         tracing::debug!(%err, "UDP discovery broadcast skipped");
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn init_discovery(enabled: bool, port: u16, device_id: DeviceId) -> Option<Arc<LanDiscovery>> {
+    if !enabled {
+        return None;
+    }
+    match LanDiscovery::bind(port, device_id) {
+        Ok(disc) => Some(Arc::new(disc)),
+        Err(err) => {
+            tracing::warn!(
+                port,
+                %err,
+                "UDP discovery bind failed; continuing without LAN discovery"
+            );
+            None
+        }
+    }
+}
+
+async fn init_bluetooth(enabled: bool) -> (Option<BluezManager>, Option<RfcommProfileServer>) {
+    if !enabled {
+        return (None, None);
+    }
+    match BluezManager::connect().await {
+        Ok(bt) => {
+            let rfcomm = match RfcommProfileServer::register(bt.connection().clone()).await {
+                Ok(srv) => Some(srv),
+                Err(err) => {
+                    tracing::warn!(
+                        %err,
+                        "failed to register BlueZ RFCOMM profile; standard Bluetooth telemetry remains active"
+                    );
+                    None
+                }
+            };
+            (Some(bt), rfcomm)
+        }
+        Err(err) => {
+            tracing::warn!(%err, "BlueZ unavailable; running without Bluetooth transport");
+            (None, None)
+        }
+    }
+}
+
+fn spawn_bt_rfcomm_loop(
+    mut server: RfcommProfileServer,
+    state: Arc<DaemonState>,
+    mut shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                }
+                incoming = server.accept() => {
+                    let Some(conn) = incoming else {
+                        break;
+                    };
+                    let state = Arc::clone(&state);
+                    tokio::spawn(async move {
+                        let endpoint = PeerEndpoint::Bluetooth(conn.peer_address.to_string());
+                        match accept_tls_stream(conn.stream, endpoint, &state.identity).await {
+                            Ok(session) => {
+                                if let Err(msg) = state.register_session(session).await {
+                                    tracing::warn!(%msg, "Bluetooth RFCOMM session rejected");
+                                }
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    peer = %conn.peer_address,
+                                    %err,
+                                    "TLS 1.3 handshake over Bluetooth RFCOMM failed"
+                                );
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        server.unregister().await;
+    })
+}
+
+fn spawn_bt_event_bridge(
+    mut rx: mpsc::Receiver<BtEvent>,
+    state: Arc<DaemonState>,
+    mut shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown.changed() => {
+                    if *shutdown.borrow() {
+                        break;
+                    }
+                }
+                maybe_ev = rx.recv() => {
+                    let Some(ev) = maybe_ev else {
+                        break;
+                    };
+                    match ev {
+                        BtEvent::DeviceUpdated(dev) => {
+                            let (media_status, media_title) = dev.media.as_ref().map_or(
+                                (None, None),
+                                |m| (m.status.clone(), m.title.clone()),
+                            );
+                            state.event_bus.publish(LinkEvent::BluetoothDeviceUpdated {
+                                address: dev.address.to_string(),
+                                name: dev.name,
+                                is_phone: dev.is_phone,
+                                connected: dev.connected,
+                                paired: dev.paired,
+                                battery_percent: dev.battery_percent,
+                                rssi: dev.rssi,
+                                media_status,
+                                media_title,
+                            });
+                        }
+                        BtEvent::DeviceRemoved { address } => {
+                            state.event_bus.publish(LinkEvent::BluetoothDeviceRemoved {
+                                address: address.to_string(),
+                            });
+                        }
                     }
                 }
             }

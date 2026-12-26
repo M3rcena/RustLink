@@ -34,6 +34,7 @@ impl PhoneSimulator {
             listen_addr: IpAddr::from([127, 0, 0, 1]),
             tcp_port: 0,
             discovery_enabled: false,
+            bluetooth_enabled: false,
             ..DaemonConfig::default()
         };
 
@@ -186,14 +187,14 @@ pub(crate) fn format_event_parts(event: &LinkEvent) -> (&'static str, &'static s
         ),
         LinkEvent::DeviceConnected {
             name,
-            address,
+            transport,
             trusted,
             ..
         } => (
             "CONNECT",
             if *trusted { "success" } else { "info" },
             format!(
-                "Connected to {name} ({address}) [{}]",
+                "Connected to {name} ({transport}) [{}]",
                 if *trusted { "paired" } else { "unpaired" }
             ),
         ),
@@ -239,9 +240,7 @@ pub(crate) fn format_event_parts(event: &LinkEvent) -> (&'static str, &'static s
             "info",
             format!(
                 "Ping received from {device_id}{}",
-                message
-                    .as_deref()
-                    .map_or_else(String::new, |m| format!(": \"{m}\""))
+                opt_quote(message.as_deref())
             ),
         ),
         LinkEvent::PongReceived {
@@ -255,9 +254,7 @@ pub(crate) fn format_event_parts(event: &LinkEvent) -> (&'static str, &'static s
             format!(
                 "Pong from {device_id} ({}ms){}",
                 rtt_ms.map_or_else(|| "?".to_owned(), |v| v.to_string()),
-                message
-                    .as_deref()
-                    .map_or_else(String::new, |m| format!(": \"{m}\""))
+                opt_quote(message.as_deref()),
             ),
         ),
         LinkEvent::FeatureEvent {
@@ -270,5 +267,40 @@ pub(crate) fn format_event_parts(event: &LinkEvent) -> (&'static str, &'static s
             "info",
             format!("{capability}:{action} from {device_id} -> {body}"),
         ),
+        LinkEvent::BluetoothDeviceUpdated { .. } | LinkEvent::BluetoothDeviceRemoved { .. } => {
+            format_bt_event_parts(event)
+        }
+    }
+}
+
+fn opt_quote(msg: Option<&str>) -> String {
+    msg.map_or_else(String::new, |m| format!(": \"{m}\""))
+}
+
+fn format_bt_event_parts(event: &LinkEvent) -> (&'static str, &'static str, String) {
+    match event {
+        LinkEvent::BluetoothDeviceUpdated {
+            address,
+            name,
+            connected,
+            battery_percent,
+            rssi,
+            ..
+        } => {
+            let state = if *connected { "connected" } else { "seen" };
+            let batt = battery_percent.map_or_else(String::new, |b| format!(" · {b}%"));
+            let sig = rssi.map_or_else(String::new, |r| format!(" · {r} dBm"));
+            (
+                "BT",
+                if *connected { "success" } else { "info" },
+                format!("{name} ({address}) [{state}]{batt}{sig}"),
+            )
+        }
+        LinkEvent::BluetoothDeviceRemoved { address } => (
+            "BT",
+            "warning",
+            format!("Removed Bluetooth device {address}"),
+        ),
+        _ => ("BT", "info", String::new()),
     }
 }
