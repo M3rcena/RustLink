@@ -1,12 +1,45 @@
 import { Theme } from "./theme.slint";
 import { BrandMark } from "./components.slint";
 
-/// Compact frameless startup splash shown while rustlinkd initializes and
-/// binds its TLS 1.3 + IPC endpoints before opening MainWindow.
+component BootStageDot {
+    in property <string> label: "";
+    in property <bool> active: false;
+    in property <bool> completed: false;
+
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: center;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 7px;
+                height: 7px;
+                border-radius: 3.5px;
+                background: root.completed
+                    ? Theme.success
+                    : (root.active ? Theme.accent : Theme.border_input);
+                animate background { duration: 180ms; }
+            }
+        }
+
+        Text {
+            text: root.label;
+            color: root.completed || root.active ? Theme.text_primary : Theme.text_muted;
+            font-size: 11px;
+            font-weight: root.active ? 700 : 600;
+            vertical-alignment: center;
+            animate color { duration: 180ms; }
+        }
+    }
+}
+
+/// Frameless startup modal displayed while rustlinkd initializes local identity
+/// and BlueZ Bluetooth services before launching the maximized workspace.
 export component SplashWindow inherits Window {
     title: "RustLink";
-    width: 340px;
-    height: 380px;
+    width: 432px;
+    height: 364px;
     no-frame: true;
     background: transparent;
     default-font-family: "Adwaita Sans";
@@ -17,27 +50,65 @@ export component SplashWindow inherits Window {
     in-out property <bool> show_progress: true;
 
     Rectangle {
+        x: 12px;
+        y: 12px;
+        width: parent.width - 24px;
+        height: parent.height - 24px;
+        border-radius: 22px;
         background: Theme.bg_card;
-        border-radius: 24px;
         border-width: 1px;
-        border-color: Theme.btn_top_light_border;
+        border-color: Theme.is_dark ? #ffffff1f : #cbd5e1;
+        drop-shadow-blur: 20px;
+        drop-shadow-color: Theme.card_shadow_color;
+        drop-shadow-offset-y: 6px;
+        clip: true;
+
+        // Soft top ambient light
+        Rectangle {
+            x: (parent.width - 340px) / 2;
+            y: -150px;
+            width: 340px;
+            height: 340px;
+            background: @radial-gradient(circle, Theme.accent_glow 0%, transparent 64%);
+            opacity: 0.45;
+        }
+
+        // Crisp top gradient accent bar
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 2px;
+            background: Theme.logo_gradient;
+        }
 
         VerticalLayout {
-            padding: 32px;
-            alignment: center;
-            spacing: 22px;
+            padding: 24px;
+            spacing: 18px;
+            alignment: space-between;
 
+            // Quiet version label top-right
             HorizontalLayout {
-                alignment: center;
-
-                BrandMark {
-                    size: 78px;
+                alignment: end;
+                Text {
+                    text: root.version_text;
+                    color: Theme.text_muted;
+                    font-size: 11px;
+                    font-weight: 700;
                 }
             }
 
+            // Center Custom Logo + Wordmark
             VerticalLayout {
-                spacing: 6px;
+                spacing: 16px;
                 alignment: center;
+
+                HorizontalLayout {
+                    alignment: center;
+                    BrandMark {
+                        size: 74px;
+                    }
+                }
 
                 HorizontalLayout {
                     alignment: center;
@@ -46,61 +117,97 @@ export component SplashWindow inherits Window {
                     Text {
                         text: "RUST";
                         color: Theme.text_primary;
-                        font-size: 21px;
+                        font-size: 22px;
                         font-weight: 900;
-                        letter-spacing: 1.8px;
+                        letter-spacing: 2px;
                     }
 
                     Text {
                         text: "LINK";
                         color: Theme.text_gradient;
-                        font-size: 21px;
+                        font-size: 22px;
                         font-weight: 900;
-                        letter-spacing: 1.8px;
+                        letter-spacing: 2px;
                     }
-                }
-
-                Text {
-                    text: root.version_text + " · TLS 1.3";
-                    color: Theme.text_muted;
-                    font-size: 11px;
-                    font-weight: 700;
-                    horizontal-alignment: center;
                 }
             }
 
-            VerticalLayout {
-                spacing: 10px;
-                alignment: center;
+            // Clean Bottom Progress Tray
+            Rectangle {
+                border-radius: 14px;
+                background: Theme.bg_card_secondary;
+                border-width: 1px;
+                border-color: Theme.border_subtle;
 
-                if root.show_progress: Rectangle {
-                    width: 100%;
-                    height: 6px;
-                    border-radius: 3px;
-                    background: Theme.bg_card_secondary;
-                    clip: true;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
 
-                    Rectangle {
-                        x: 0px;
-                        y: 0px;
-                        width: parent.width * Math.max(0.0, Math.min(1.0, root.progress));
-                        height: 100%;
-                        border-radius: 3px;
-                        background: Theme.logo_gradient;
-                        animate width {
-                            duration: 220ms;
-                            easing: ease-out;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 10px;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.status_text;
+                            color: Theme.text_primary;
+                            font-size: 12px;
+                            font-weight: 600;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: "\{Math.round(Math.max(0.0, Math.min(1.0, root.progress)) * 100)}%";
+                            color: Theme.accent;
+                            font-size: 12px;
+                            font-weight: 800;
+                            vertical-alignment: center;
                         }
                     }
-                }
 
-                Text {
-                    text: root.status_text;
-                    color: Theme.text_secondary;
-                    font-size: 12px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
+                    if root.show_progress: Rectangle {
+                        width: 100%;
+                        height: 6px;
+                        border-radius: 3px;
+                        background: Theme.bg_input;
+                        clip: true;
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width * Math.max(0.0, Math.min(1.0, root.progress));
+                            height: 100%;
+                            border-radius: 3px;
+                            background: Theme.logo_gradient;
+                            animate width {
+                                duration: 220ms;
+                                easing: ease-out;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: space-between;
+
+                        BootStageDot {
+                            label: "Identity";
+                            active: root.progress > 0.0 && root.progress < 0.4;
+                            completed: root.progress >= 0.4;
+                        }
+
+                        BootStageDot {
+                            label: "Bluetooth";
+                            active: root.progress >= 0.4 && root.progress < 0.8;
+                            completed: root.progress >= 0.8;
+                        }
+
+                        BootStageDot {
+                            label: "Ready";
+                            active: root.progress >= 0.8 && root.progress < 1.0;
+                            completed: root.progress >= 1.0;
+                        }
+                    }
                 }
             }
         }

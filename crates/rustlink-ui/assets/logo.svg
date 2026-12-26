@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="256" height="256">
+  <defs>
+    <linearGradient id="rl-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00e5ff"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="rl-shine" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.32"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.0"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="92" height="92" rx="24" fill="url(#rl-bg)"/>
+  <rect x="4.75" y="4.75" width="90.5" height="90.5" rx="23.25" fill="none" stroke="url(#rl-shine)" stroke-width="1.5"/>
+  <path
+    d="M 69.91 54.89 A 14 14 0 0 1 65.91 63.08 L 51.77 77.22 A 14 14 0 1 1 31.97 57.42 L 46.11 43.28 A 14 14 0 0 1 56.25 39.18"
+    fill="none"
+    stroke="#ffffff"
+    stroke-opacity="0.82"
+    stroke-width="8.6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M 30.09 45.11 A 14 14 0 0 1 34.09 36.92 L 48.23 22.78 A 14 14 0 1 1 68.03 42.58 L 53.89 56.72 A 14 14 0 0 1 43.75 60.82"
+    fill="none"
+    stroke="#ffffff"
+    stroke-width="8.6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>
