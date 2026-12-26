@@ -38,9 +38,7 @@ use crate::backend::{
     DaemonSnapshot, ensure_local_daemon, fetch_snapshot, format_event_parts, send_ipc,
     summarize_ipc_response,
 };
-use crate::generated::{
-    BtCandidateRow, EventRow, FeatureRow, MainWindow, ProfileBadgeRow, SplashWindow, Theme,
-};
+use crate::generated::{BtCandidateRow, EventRow, FeatureRow, MainWindow, SplashWindow, Theme};
 
 const MAX_EVENT_LOG: usize = 120;
 const REFRESH_MIN_INTERVAL: Duration = Duration::from_millis(350);
@@ -210,24 +208,24 @@ fn run_startup_splash(rt: &tokio::runtime::Runtime, paths: AppPaths) -> BootResu
 
     splash.set_version_text(format!("v{}", env!("CARGO_PKG_VERSION")).into());
     splash.set_status_text("Loading Ed25519 identity...".into());
-    splash.set_progress(0.15);
+    splash.set_progress(0.22);
 
     let splash_weak = splash.as_weak();
     let slot_clone = Arc::clone(&result_slot);
 
     rt.spawn(async move {
-        tokio::time::sleep(Duration::from_millis(240)).await;
-        update_splash(&splash_weak, 0.42, "Starting Bluetooth & TLS 1.3 daemon...");
+        tokio::time::sleep(Duration::from_millis(550)).await;
+        update_splash(&splash_weak, 0.52, "Starting Bluetooth & TLS 1.3 daemon...");
 
         let boot = match ensure_local_daemon(paths).await {
             Ok((sock, handle)) => {
-                tokio::time::sleep(Duration::from_millis(220)).await;
-                update_splash(&splash_weak, 0.78, "Inspecting BlueZ adapter...");
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                update_splash(&splash_weak, 0.85, "Inspecting BlueZ adapter...");
 
                 let snap = fetch_snapshot(&sock).await;
-                tokio::time::sleep(Duration::from_millis(220)).await;
+                tokio::time::sleep(Duration::from_millis(650)).await;
                 update_splash(&splash_weak, 1.0, "Ready");
-                tokio::time::sleep(Duration::from_millis(180)).await;
+                tokio::time::sleep(Duration::from_millis(600)).await;
 
                 match snap {
                     Ok(snapshot) => BootResult {
@@ -367,6 +365,15 @@ fn run_main_window(
     if should_auto_scan {
         ctx.start_bt_discovery();
     }
+
+    // Launch maximized on both Wayland (after surface map) and X11.
+    main_win.window().set_maximized(true);
+    let max_weak = main_win.as_weak();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(w) = max_weak.upgrade() {
+            w.window().set_maximized(true);
+        }
+    });
 
     match main_win.run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -744,10 +751,11 @@ fn bt_device_to_candidate_row(dev: &BtDeviceInfo) -> BtCandidateRow {
     let profiles_summary = dev
         .profiles
         .iter()
+        .copied()
+        .filter_map(short_profile_tag)
         .take(5)
-        .map(|p| p.label())
         .collect::<Vec<_>>()
-        .join("  •  ");
+        .join(" · ");
 
     BtCandidateRow {
         address: dev.address.to_string().into(),
@@ -759,6 +767,22 @@ fn bt_device_to_candidate_row(dev: &BtDeviceInfo) -> BtCandidateRow {
         battery_text: battery_text.into(),
         rssi_text: rssi_text.into(),
         profiles_summary: profiles_summary.into(),
+    }
+}
+
+const fn short_profile_tag(cap: BtProfileCapability) -> Option<&'static str> {
+    match cap {
+        BtProfileCapability::HandsFree => Some("Calls"),
+        BtProfileCapability::Audio => Some("Audio"),
+        BtProfileCapability::MediaControl => Some("Media"),
+        BtProfileCapability::PhonebookAccess => Some("Contacts"),
+        BtProfileCapability::MessageAccess => Some("SMS"),
+        BtProfileCapability::ObjectPush => Some("Files"),
+        BtProfileCapability::RustLinkRfcomm => Some("RustLink"),
+        BtProfileCapability::Battery
+        | BtProfileCapability::SerialPort
+        | BtProfileCapability::AppleNotifications
+        | BtProfileCapability::AppleMedia => None,
     }
 }
 
@@ -802,13 +826,27 @@ fn apply_linked_phone(win: &MainWindow, linked: Option<&LinkedPhoneInfo>) {
     }
 }
 
+fn clean_media_field(v: Option<&str>) -> &str {
+    match v.map(str::trim) {
+        Some(s) if !s.is_empty() && !s.eq_ignore_ascii_case("not provided") => s,
+        _ => "",
+    }
+}
+
 fn apply_linked_media(win: &MainWindow, media: Option<&rustlink_bluetooth::BtMediaInfo>) {
     if let Some(m) = media {
+        let status = m.status.as_deref().unwrap_or("stopped");
+        let title = clean_media_field(m.title.as_deref());
+        let display_title = if title.is_empty() && status == "playing" {
+            "Phone Media"
+        } else {
+            title
+        };
         win.set_linked_has_media(true);
-        win.set_linked_media_status(m.status.as_deref().unwrap_or("stopped").into());
-        win.set_linked_media_title(m.title.as_deref().unwrap_or("").into());
-        win.set_linked_media_artist(m.artist.as_deref().unwrap_or("").into());
-        win.set_linked_media_album(m.album.as_deref().unwrap_or("").into());
+        win.set_linked_media_status(status.into());
+        win.set_linked_media_title(display_title.into());
+        win.set_linked_media_artist(clean_media_field(m.artist.as_deref()).into());
+        win.set_linked_media_album(clean_media_field(m.album.as_deref()).into());
     } else {
         win.set_linked_has_media(false);
         win.set_linked_media_status("idle".into());
@@ -824,24 +862,6 @@ fn apply_linked_profiles(win: &MainWindow, profiles: &[BtProfileCapability]) {
     win.set_linked_has_pbap(has(BtProfileCapability::PhonebookAccess));
     win.set_linked_has_map(has(BtProfileCapability::MessageAccess));
     win.set_linked_has_opp(has(BtProfileCapability::ObjectPush));
-
-    let tracked = [
-        BtProfileCapability::Battery,
-        BtProfileCapability::HandsFree,
-        BtProfileCapability::Audio,
-        BtProfileCapability::MediaControl,
-        BtProfileCapability::PhonebookAccess,
-        BtProfileCapability::MessageAccess,
-        BtProfileCapability::ObjectPush,
-    ];
-    let badges: Vec<ProfileBadgeRow> = tracked
-        .into_iter()
-        .map(|cap| ProfileBadgeRow {
-            label: cap.label().into(),
-            supported: has(cap),
-        })
-        .collect();
-    win.set_linked_profile_badges(ModelRc::new(VecModel::from(badges)));
 }
 
 fn set_notice_on_ui(weak: Weak<MainWindow>, text: String, is_error: bool) {

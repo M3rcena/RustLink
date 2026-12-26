@@ -1,9 +1,8 @@
 import { ScrollView } from "std-widgets.slint";
-import { BtCandidateRow, EventRow, FeatureRow, ProfileBadgeRow, Theme } from "./theme.slint";
+import { BtCandidateRow, EventRow, FeatureRow, Theme } from "./theme.slint";
 import {
     BrandLogo,
     BrandMark,
-    PillButton,
     SecondaryButton,
     StatusPill,
     SvgIcon,
@@ -13,7 +12,7 @@ import { SplashWindow } from "./splash.slint";
 import { WelcomeView } from "./welcome.slint";
 import { HomeView } from "./home.slint";
 
-export { BtCandidateRow, EventRow, FeatureRow, ProfileBadgeRow, Theme, SplashWindow }
+export { BtCandidateRow, EventRow, FeatureRow, Theme, SplashWindow }
 
 component SidebarNavItem {
     in property <string> label: "";
@@ -275,7 +274,6 @@ export component MainWindow inherits Window {
 
     // Models
     in-out property <[BtCandidateRow]> bt_candidates: [];
-    in-out property <[ProfileBadgeRow]> linked_profile_badges: [];
     in-out property <[EventRow]> events: [];
     in-out property <[FeatureRow]> features: [];
 
@@ -311,6 +309,7 @@ export component MainWindow inherits Window {
         link_phone(addr) => { root.link_phone(addr); }
         rescan_bluetooth => { root.rescan_bluetooth(); }
         toggle_show_all_devices => { root.toggle_show_all_devices(); }
+        dismiss_banner => { root.dismiss_notice(); }
         select_theme_preset(idx) => { root.select_theme_preset(idx); }
         toggle_theme => { root.toggle_theme(); }
     }
@@ -321,7 +320,7 @@ export component MainWindow inherits Window {
 
         // Collapsible Sidebar
         Rectangle {
-            width: root.sidebar_collapsed ? 82px : 256px;
+            width: root.sidebar_collapsed ? 78px : 240px;
             horizontal-stretch: 0;
             animate width {
                 duration: 180ms;
@@ -354,16 +353,16 @@ export component MainWindow inherits Window {
                     padding-bottom: 2px;
 
                     BrandLogo {
-                        mark_size: 34px;
-                        font-size: 15px;
+                        mark_size: 32px;
+                        font-size: 14.5px;
                     }
 
                     VerticalLayout {
                         alignment: center;
                         Rectangle {
-                            width: 32px;
-                            height: 32px;
-                            border-radius: 10px;
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 9px;
                             background: touch_collapse.has-hover ? Theme.bg_card_secondary : transparent;
                             border-width: 1px;
                             border-color: touch_collapse.has-hover ? Theme.border_subtle : transparent;
@@ -381,7 +380,7 @@ export component MainWindow inherits Window {
                                     SvgIcon {
                                         commands: "M11 19l-7-7 7-7m8 14l-7-7 7-7";
                                         stroke_color: touch_collapse.has-hover ? Theme.accent : Theme.text_muted;
-                                        size: 16px;
+                                        size: 15px;
                                     }
                                 }
                             }
@@ -395,14 +394,14 @@ export component MainWindow inherits Window {
 
                     HorizontalLayout {
                         alignment: center;
-                        BrandMark { size: 36px; }
+                        BrandMark { size: 34px; }
                     }
 
                     HorizontalLayout {
                         alignment: center;
                         Rectangle {
-                            width: 36px;
-                            height: 28px;
+                            width: 34px;
+                            height: 26px;
                             border-radius: 8px;
                             background: touch_expand.has-hover ? Theme.bg_card_secondary : transparent;
                             border-width: 1px;
@@ -420,7 +419,7 @@ export component MainWindow inherits Window {
                                     SvgIcon {
                                         commands: "M13 5l7 7-7 7M5 5l7 7-7 7";
                                         stroke_color: touch_expand.has-hover ? Theme.accent : Theme.text_muted;
-                                        size: 15px;
+                                        size: 14px;
                                     }
                                 }
                             }
@@ -433,16 +432,15 @@ export component MainWindow inherits Window {
                     background: Theme.border_subtle;
                 }
 
-                // Navigation Tabs
+                // Clean Bubble-Free Navigation Tabs
                 VerticalLayout {
-                    spacing: 6px;
+                    spacing: 4px;
 
                     SidebarNavItem {
                         label: "Home";
                         icon_commands: "M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6";
                         active: root.active_tab == 0;
                         collapsed: root.sidebar_collapsed;
-                        badge_text: root.linked_has_battery ? "\{root.linked_battery_percent}%" : "";
                         clicked => { root.active_tab = 0; }
                     }
 
@@ -451,7 +449,6 @@ export component MainWindow inherits Window {
                         icon_commands: "M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z";
                         active: root.active_tab == 1;
                         collapsed: root.sidebar_collapsed;
-                        badge_text: root.linked_has_hfp ? "HFP" : "Next";
                         clicked => { root.active_tab = 1; }
                     }
 
@@ -460,7 +457,6 @@ export component MainWindow inherits Window {
                         icon_commands: "M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z";
                         active: root.active_tab == 2;
                         collapsed: root.sidebar_collapsed;
-                        badge_text: root.linked_has_map ? "MAP" : "Next";
                         clicked => { root.active_tab = 2; }
                     }
 
@@ -469,7 +465,6 @@ export component MainWindow inherits Window {
                         icon_commands: "M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z";
                         active: root.active_tab == 3;
                         collapsed: root.sidebar_collapsed;
-                        badge_text: root.linked_has_pbap ? "PBAP" : "Next";
                         clicked => { root.active_tab = 3; }
                     }
 
@@ -478,16 +473,27 @@ export component MainWindow inherits Window {
                         icon_commands: "M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z";
                         active: root.active_tab == 4;
                         collapsed: root.sidebar_collapsed;
-                        badge_text: root.linked_has_opp ? "OPP" : "Next";
                         clicked => { root.active_tab = 4; }
                     }
 
+                    Rectangle {
+                        height: 8px;
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.border_subtle;
+                    }
+
+                    Rectangle {
+                        height: 8px;
+                    }
+
                     SidebarNavItem {
-                        label: "Live Events";
+                        label: "Events";
                         icon_commands: "M13 10V3L4 14h7v7l9-11h-7z";
                         active: root.active_tab == 5;
                         collapsed: root.sidebar_collapsed;
-                        badge_text: root.events.length > 0 ? "\{root.events.length}" : "";
                         clicked => { root.active_tab = 5; }
                     }
 
@@ -502,19 +508,23 @@ export component MainWindow inherits Window {
 
                 Rectangle { vertical-stretch: 1; }
 
-                // Linked Phone Summary Card (Bottom of Sidebar)
+                // Clean Linked Phone Footer
                 if !root.sidebar_collapsed: Rectangle {
                     border-radius: 14px;
                     background: Theme.bg_card_secondary;
                     border-width: 1px;
                     border-color: Theme.border_subtle;
 
-                    VerticalLayout {
+                    HorizontalLayout {
                         padding: 12px;
-                        spacing: 6px;
+                        spacing: 10px;
+                        alignment: space-between;
 
-                        HorizontalLayout {
-                            alignment: space-between;
+                        VerticalLayout {
+                            spacing: 2px;
+                            horizontal-stretch: 1;
+                            alignment: center;
+
                             Text {
                                 text: root.linked_phone_name;
                                 color: Theme.text_primary;
@@ -522,121 +532,120 @@ export component MainWindow inherits Window {
                                 font-weight: 700;
                                 overflow: elide;
                             }
-                            VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: 8px;
-                                    height: 8px;
-                                    border-radius: 4px;
-                                    background: root.linked_phone_connected ? Theme.success : Theme.warning;
-                                }
+
+                            Text {
+                                text: root.linked_phone_connected
+                                    ? (root.linked_has_battery
+                                        ? "Connected  ·  \{root.linked_battery_percent}%"
+                                        : "Connected")
+                                    : "Disconnected";
+                                color: root.linked_phone_connected ? Theme.success : Theme.warning;
+                                font-size: 11.5px;
+                                font-weight: 600;
                             }
                         }
 
-                        Text {
-                            text: root.linked_phone_address;
-                            color: Theme.text_muted;
-                            font-size: 11px;
-                            font-weight: 600;
-                            overflow: elide;
-                        }
-
-                        Text {
-                            text: root.linked_phone_connected
-                                ? (root.linked_has_battery
-                                    ? "Bluetooth  •  Battery \{root.linked_battery_percent}%"
-                                    : "Connected via Bluetooth")
-                                : "Phone offline";
-                            color: root.linked_phone_connected ? Theme.accent : Theme.warning;
-                            font-size: 11px;
-                            font-weight: 700;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: root.linked_phone_connected ? Theme.success : Theme.warning;
+                            }
                         }
                     }
-                }
-
-                if !root.sidebar_collapsed: PillButton {
-                    icon_commands: "M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15";
-                    icon_color: Theme.accent;
-                    text: "Refresh Status";
-                    clicked => { root.refresh_requested(); }
                 }
             }
         }
 
-        // Main Content Pane
-        ScrollView {
+        // Main Content Pane (centered max-width stage for maximized displays)
+        content_host := Rectangle {
             horizontal-stretch: 1;
             vertical-stretch: 1;
+            clip: true;
 
-            VerticalLayout {
-                padding: 28px;
-                spacing: 20px;
+            // Subtle ambient top light matching WelcomeView
+            Rectangle {
+                x: (parent.width - 680px) / 2;
+                y: -260px;
+                width: 680px;
+                height: 680px;
+                background: @radial-gradient(circle, Theme.accent_glow 0%, transparent 62%);
+                opacity: Theme.is_dark ? 0.24 : 0.12;
+            }
 
-                // Dismissible Notice Banner
-                if root.notice_text != "": Rectangle {
-                    border-radius: 14px;
-                    background: root.notice_is_error
-                        ? #ef444422
-                        : Theme.accent.transparentize(0.84);
-                    border-width: 1px;
-                    border-color: root.notice_is_error
-                        ? #ef444466
-                        : Theme.accent.transparentize(0.50);
+            ScrollView {
+                width: 100%;
+                height: 100%;
 
-                    HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 12px;
-                        padding-top: 10px;
-                        padding-bottom: 10px;
-                        spacing: 12px;
-                        alignment: space-between;
+                HorizontalLayout {
+                    padding: 32px;
 
-                        Text {
-                            horizontal-stretch: 1;
-                            text: root.notice_text;
-                            color: Theme.text_primary;
-                            font-size: 13px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                            wrap: word-wrap;
+                    Rectangle { horizontal-stretch: 1; }
+
+                    VerticalLayout {
+                        width: Math.min(content_host.width - 64px, 980px);
+                        alignment: start;
+                        spacing: 20px;
+
+                        // Dismissible Notice Banner
+                        if root.notice_text != "": Rectangle {
+                            border-radius: 12px;
+                            background: root.notice_is_error
+                                ? #ef444422
+                                : Theme.accent.transparentize(0.84);
+                            border-width: 1px;
+                            border-color: root.notice_is_error
+                                ? #ef444466
+                                : Theme.accent.transparentize(0.50);
+
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 12px;
+                                padding-top: 9px;
+                                padding-bottom: 9px;
+                                spacing: 12px;
+                                alignment: space-between;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: root.notice_text;
+                                    color: Theme.text_primary;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                }
+
+                                SecondaryButton {
+                                    btn_height: 28px;
+                                    text: "Dismiss";
+                                    clicked => { root.dismiss_notice(); }
+                                }
+                            }
                         }
 
-                        SecondaryButton {
-                            btn_height: 30px;
-                            text: "Dismiss";
-                            clicked => { root.dismiss_notice(); }
+                        // TAB 0: HOME DASHBOARD
+                        if root.active_tab == 0: HomeView {
+                            phone_name: root.linked_phone_name;
+                            phone_connected: root.linked_phone_connected;
+                            has_battery: root.linked_has_battery;
+                            battery_percent: root.linked_battery_percent;
+                            has_media: root.linked_has_media;
+                            media_status: root.linked_media_status;
+                            media_title: root.linked_media_title;
+                            media_artist: root.linked_media_artist;
+
+                            reconnect_phone => { root.reconnect_linked_phone(); }
+                            disconnect_phone => { root.disconnect_linked_phone(); }
+                            switch_phone => { root.switch_linked_phone(); }
+                            refresh_phone => { root.refresh_requested(); }
+                            media_command(cmd) => { root.linked_media_command(cmd); }
+                            open_tab(idx) => { root.active_tab = idx; }
+                            select_theme_preset(idx) => { root.select_theme_preset(idx); }
+                            toggle_theme => { root.toggle_theme(); }
                         }
-                    }
-                }
-
-                // TAB 0: HOME DASHBOARD
-                if root.active_tab == 0: HomeView {
-                    phone_name: root.linked_phone_name;
-                    phone_address: root.linked_phone_address;
-                    phone_connected: root.linked_phone_connected;
-                    phone_paired: root.linked_phone_paired;
-                    phone_trusted: root.linked_phone_trusted;
-                    has_battery: root.linked_has_battery;
-                    battery_percent: root.linked_battery_percent;
-                    rssi_text: root.linked_rssi_text;
-                    has_media: root.linked_has_media;
-                    media_status: root.linked_media_status;
-                    media_title: root.linked_media_title;
-                    media_artist: root.linked_media_artist;
-                    media_album: root.linked_media_album;
-                    has_hfp_calls: root.linked_has_hfp;
-                    has_pbap_contacts: root.linked_has_pbap;
-                    has_map_messages: root.linked_has_map;
-                    has_opp_files: root.linked_has_opp;
-                    profile_badges: root.linked_profile_badges;
-
-                    reconnect_phone => { root.reconnect_linked_phone(); }
-                    disconnect_phone => { root.disconnect_linked_phone(); }
-                    switch_phone => { root.switch_linked_phone(); }
-                    refresh_phone => { root.refresh_requested(); }
-                    media_command(cmd) => { root.linked_media_command(cmd); }
-                    open_tab(idx) => { root.active_tab = idx; }
-                }
 
                 // TABS 1..4: ZERO-APP BLUETOOTH FEATURE SLOTS
                 if root.active_tab == 1: PlannedModuleView {
@@ -936,6 +945,10 @@ export component MainWindow inherits Window {
                             }
                         }
                     }
+                }
+            }
+
+                    Rectangle { horizontal-stretch: 1; }
                 }
             }
         }
