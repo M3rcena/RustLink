@@ -1,9 +1,9 @@
 use std::net::SocketAddr;
 
 use rustlink_bluetooth::{BtAdapterInfo, BtAddress, BtDeviceInfo, BtMediaCommand};
-use rustlink_core::{DeviceRecord, FeatureMetadata, LinkEvent};
+use rustlink_core::{DeviceRecord, FeatureMetadata, LinkEvent, PeerNotification};
 use rustlink_crypto::CertFingerprint;
-use rustlink_protocol::{Capability, DeviceId, DeviceType};
+use rustlink_protocol::{Capability, DeviceId, DeviceTelemetry, DeviceType};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -32,6 +32,13 @@ pub struct LinkedPhoneInfo {
     pub name: String,
     pub linked_at_secs: u64,
     pub live: Option<BtDeviceInfo>,
+}
+
+/// Exact telemetry received from a connected RustLink companion peer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerTelemetryInfo {
+    pub device_id: DeviceId,
+    pub telemetry: DeviceTelemetry,
 }
 
 /// Live Bluetooth controller and RustLink RFCOMM service status.
@@ -107,6 +114,18 @@ pub enum IpcRequest {
         address: BtAddress,
     },
     BtUnlinkPhone,
+    /// Returns live Linux host telemetry (battery, charging, OS, model, RAM).
+    GetHostTelemetry,
+    /// Returns the latest exact telemetry received from a connected companion peer.
+    GetPeerTelemetry,
+    /// Lists active mirrored phone notifications.
+    ListNotifications,
+    /// Dismisses a single phone notification locally and on the originating phone.
+    DismissNotification {
+        id: String,
+    },
+    /// Clears all active notifications locally and requests clear on connected peers.
+    ClearNotifications,
 }
 
 /// Reply or pushed event sent from `rustlinkd` over the IPC socket.
@@ -139,6 +158,9 @@ pub enum IpcResponse {
     BtDevices(Vec<BtDeviceInfo>),
     BtDevice(BtDeviceInfo),
     BtLinkedPhone(Option<LinkedPhoneInfo>),
+    HostTelemetry(DeviceTelemetry),
+    PeerTelemetry(Option<PeerTelemetryInfo>),
+    Notifications(Vec<PeerNotification>),
     Error {
         code: String,
         message: String,

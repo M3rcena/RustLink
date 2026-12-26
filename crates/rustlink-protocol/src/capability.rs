@@ -25,6 +25,7 @@ pub struct Capability(String);
 
 impl Capability {
     pub const PING: &'static str = "rustlink.ping";
+    pub const TELEMETRY: &'static str = "rustlink.telemetry";
     pub const BATTERY: &'static str = "rustlink.battery";
     pub const CLIPBOARD: &'static str = "rustlink.clipboard";
     pub const NOTIFICATIONS: &'static str = "rustlink.notifications";
@@ -53,6 +54,14 @@ impl Capability {
 
     pub fn ping() -> Self {
         Self(Self::PING.to_owned())
+    }
+
+    pub fn telemetry() -> Self {
+        Self(Self::TELEMETRY.to_owned())
+    }
+
+    pub fn notifications() -> Self {
+        Self(Self::NOTIFICATIONS.to_owned())
     }
 
     pub fn as_str(&self) -> &str {

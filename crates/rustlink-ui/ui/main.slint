@@ -258,6 +258,8 @@ export component MainWindow inherits Window {
     in-out property <bool> linked_phone_trusted: false;
     in-out property <bool> linked_has_battery: false;
     in-out property <int> linked_battery_percent: 0;
+    in-out property <bool> linked_battery_exact: false;
+    in-out property <bool> linked_battery_charging: false;
     in-out property <string> linked_rssi_text: "";
     in-out property <bool> linked_has_media: false;
     in-out property <string> linked_media_status: "idle";
@@ -290,6 +292,8 @@ export component MainWindow inherits Window {
     callback disconnect_linked_phone();
     callback switch_linked_phone();
     callback linked_media_command(string);
+    callback dismiss_notification(string);
+    callback clear_notifications();
     callback clear_events();
     callback dismiss_notice();
 
@@ -540,7 +544,9 @@ export component MainWindow inherits Window {
                         Text {
                             text: root.linked_phone_connected
                                 ? (root.linked_has_battery
-                                    ? "Connected  ·  ~\{root.linked_battery_percent}%"
+                                    ? (root.linked_battery_exact
+                                        ? "Connected  ·  \{root.linked_battery_percent}%"
+                                        : "Connected  ·  ~\{root.linked_battery_percent}%")
                                     : "Connected")
                                 : "Disconnected";
                             color: root.linked_phone_connected ? Theme.success : Theme.warning;
@@ -618,6 +624,8 @@ export component MainWindow inherits Window {
                     phone_connected: root.linked_phone_connected;
                     has_battery: root.linked_has_battery;
                     battery_percent: root.linked_battery_percent;
+                    battery_is_exact: root.linked_battery_exact;
+                    battery_charging: root.linked_battery_charging;
                     has_media: root.linked_has_media;
                     media_status: root.linked_media_status;
                     media_title: root.linked_media_title;
@@ -629,6 +637,8 @@ export component MainWindow inherits Window {
                     switch_phone => { root.switch_linked_phone(); }
                     refresh_phone => { root.refresh_requested(); }
                     media_command(cmd) => { root.linked_media_command(cmd); }
+                    dismiss_notification(id) => { root.dismiss_notification(id); }
+                    clear_notifications => { root.clear_notifications(); }
                     open_tab(idx) => { root.active_tab = idx; }
                     select_theme_preset(idx) => { root.select_theme_preset(idx); }
                     toggle_theme => { root.toggle_theme(); }

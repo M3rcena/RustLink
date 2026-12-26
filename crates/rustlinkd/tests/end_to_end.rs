@@ -304,3 +304,148 @@ async fn rejects_paired_peer_presenting_mismatched_certificate() {
     daemon_a.shutdown().await;
     impersonator.shutdown().await;
 }
+
+#[tokio::test]
+async fn exchanges_bidirectional_telemetry_and_live_notifications() {
+    let (Ok(dir_pc), Ok(dir_phone)) = (tempdir(), tempdir()) else {
+        return;
+    };
+    let (Some(daemon_pc), Some(daemon_phone)) = (
+        spawn_test_daemon(dir_pc.path(), "Fedora Laptop", DeviceType::Laptop).await,
+        spawn_test_daemon(dir_phone.path(), "Redmi Note 12", DeviceType::Phone).await,
+    ) else {
+        return;
+    };
+
+    let (Ok(mut cli_pc), Ok(mut cli_phone), Ok(mut watch_pc)) = (
+        IpcClient::connect(daemon_pc.socket_path()).await,
+        IpcClient::connect(daemon_phone.socket_path()).await,
+        IpcClient::connect(daemon_pc.socket_path()).await,
+    ) else {
+        daemon_pc.shutdown().await;
+        daemon_phone.shutdown().await;
+        return;
+    };
+
+    assert_eq!(
+        watch_pc.subscribe_events().await.ok(),
+        Some(IpcResponse::Subscribed)
+    );
+
+    verify_pair_and_ping(
+        &daemon_pc,
+        &daemon_phone,
+        &mut cli_pc,
+        &mut cli_phone,
+        &mut watch_pc,
+    )
+    .await;
+
+    // 1. Live Linux host telemetry should be available via IPC and synced to the phone.
+    let host_t = cli_pc.request(&IpcRequest::GetHostTelemetry).await;
+    assert!(matches!(
+        host_t,
+        Ok(IpcResponse::HostTelemetry(ref t)) if t.memory_total_mb.is_some_and(|m| m > 0)
+    ));
+
+    // 2. Phone pushes exact 53% charging telemetry -> PC stores & exposes it live.
+    let push_t = cli_phone
+        .request(&IpcRequest::FeatureAction {
+            device_id: daemon_pc.device_id(),
+            capability: Capability::telemetry(),
+            action: "report".to_owned(),
+            body: json!({
+                "battery_percent": 53,
+                "charging": true,
+                "power_source": "usb",
+                "os_name": "Android 14",
+                "device_model": "Redmi Note 12",
+                "timestamp_ms": 1_798_310_000_000u64
+            }),
+        })
+        .await;
+    assert!(matches!(push_t, Ok(IpcResponse::Ok { .. })));
+
+    assert!(
+        wait_for_event(&mut watch_pc, |ev| {
+            matches!(
+                ev,
+                LinkEvent::FeatureEvent { capability, action, .. }
+                    if capability.as_str() == Capability::TELEMETRY && action == "report"
+            )
+        })
+        .await
+    );
+
+    let peer_t = cli_pc.request(&IpcRequest::GetPeerTelemetry).await;
+    assert!(matches!(
+        peer_t,
+        Ok(IpcResponse::PeerTelemetry(Some(ref info)))
+            if info.telemetry.battery_percent == Some(53)
+                && info.telemetry.charging == Some(true)
+    ));
+
+    // 3. Phone mirrors a live notification -> PC lists it and can dismiss it.
+    verify_notification_flow(&daemon_pc, &mut cli_pc, &mut cli_phone, &mut watch_pc).await;
+
+    daemon_pc.shutdown().await;
+    daemon_phone.shutdown().await;
+}
+
+async fn verify_notification_flow(
+    daemon_pc: &DaemonHandle,
+    cli_pc: &mut IpcClient,
+    cli_phone: &mut IpcClient,
+    watch_pc: &mut IpcClient,
+) {
+    let push_notif = cli_phone
+        .request(&IpcRequest::FeatureAction {
+            device_id: daemon_pc.device_id(),
+            capability: Capability::notifications(),
+            action: "posted".to_owned(),
+            body: json!({
+                "id": "wa-42",
+                "package_name": "com.whatsapp",
+                "app_name": "WhatsApp",
+                "title": "Nikos",
+                "body": "See you at 8!",
+                "timestamp_ms": 1_798_310_000_500u64,
+                "dismissable": true
+            }),
+        })
+        .await;
+    assert!(matches!(push_notif, Ok(IpcResponse::Ok { .. })));
+
+    assert!(
+        wait_for_event(watch_pc, |ev| {
+            matches!(
+                ev,
+                LinkEvent::FeatureEvent { capability, action, .. }
+                    if capability.as_str() == Capability::NOTIFICATIONS && action == "posted"
+            )
+        })
+        .await
+    );
+
+    let list_before = cli_pc.request(&IpcRequest::ListNotifications).await;
+    assert!(matches!(
+        list_before,
+        Ok(IpcResponse::Notifications(ref list))
+            if list.len() == 1
+                && list[0].notification.id == "wa-42"
+                && list[0].notification.app_name == "WhatsApp"
+    ));
+
+    let dismissed = cli_pc
+        .request(&IpcRequest::DismissNotification {
+            id: "wa-42".to_owned(),
+        })
+        .await;
+    assert!(matches!(dismissed, Ok(IpcResponse::Ok { .. })));
+
+    let list_after = cli_pc.request(&IpcRequest::ListNotifications).await;
+    assert!(matches!(
+        list_after,
+        Ok(IpcResponse::Notifications(ref list)) if list.is_empty()
+    ));
+}

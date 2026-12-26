@@ -11,7 +11,8 @@ use rustlink_bluetooth::{
 };
 use rustlink_core::{
     AppPaths, ConfigError, DaemonConfig, DeviceRegistry, EventBus, FeatureContext, FeatureOutcome,
-    FeatureRegistry, LinkEvent, PairingState, PathsError,
+    FeatureRegistry, LinkEvent, NotificationStore, NotificationsFeature, PairingState, PathsError,
+    TelemetryFeature, TelemetryStore, collect_host_telemetry,
 };
 use rustlink_crypto::{
     CertFingerprint, DeviceIdentity, IdentityError, TrustError, TrustStore,
@@ -19,7 +20,7 @@ use rustlink_crypto::{
 };
 use rustlink_ipc::{
     BtStatusInfo, DaemonStatus, IpcError, IpcRequest, IpcResponse, IpcServer, LinkedPhoneInfo,
-    read_message, write_message,
+    PeerTelemetryInfo, read_message, write_message,
 };
 use rustlink_protocol::{
     Capability, DeviceId, DeviceInfo, DiscoveryBeacon, PROTOCOL_VERSION, PacketPayload,
@@ -137,6 +138,8 @@ struct DaemonState {
     linked_phone: LinkedPhoneStore,
     devices: DeviceRegistry,
     features: FeatureRegistry,
+    telemetry_store: TelemetryStore,
+    notification_store: NotificationStore,
     event_bus: EventBus,
     sessions: RwLock<HashMap<DeviceId, Arc<ActiveSession>>>,
     tcp_addr: SocketAddr,
@@ -275,6 +278,10 @@ impl DaemonState {
             "peer TLS 1.3 session established"
         );
 
+        if trusted {
+            push_initial_telemetry(&active);
+        }
+
         let peer_id = peer_info.id;
         let writer_task = tokio::spawn(async move {
             while let Some(payload) = rx.recv().await {
@@ -350,6 +357,8 @@ impl DaemonState {
             sessions.remove(&peer_id);
             drop(sessions);
             self.devices.mark_disconnected(&peer_id);
+            self.telemetry_store.remove(&peer_id);
+            self.notification_store.clear_for_peer(&peer_id);
             self.event_bus.publish(LinkEvent::DeviceDisconnected {
                 device_id: peer_id,
                 reason: disconnect_reason,
@@ -455,6 +464,7 @@ impl DaemonState {
             session.trusted.store(true, Ordering::Release);
             self.devices
                 .set_pairing_state(&peer_id, PairingState::Paired);
+            push_initial_telemetry(session);
             tracing::info!(%peer_id, "pairing accepted and certificate pinned");
         } else {
             self.devices
@@ -625,6 +635,64 @@ impl DaemonState {
             IpcRequest::BtGetLinkedPhone => self.ipc_bt_get_linked_phone().await,
             IpcRequest::BtLinkPhone { address } => self.ipc_bt_link_phone(&address).await,
             IpcRequest::BtUnlinkPhone => self.ipc_bt_unlink_phone(),
+            IpcRequest::GetHostTelemetry => IpcResponse::HostTelemetry(collect_host_telemetry()),
+            IpcRequest::GetPeerTelemetry => {
+                IpcResponse::PeerTelemetry(self.telemetry_store.latest().map(
+                    |(device_id, telemetry)| PeerTelemetryInfo {
+                        device_id,
+                        telemetry,
+                    },
+                ))
+            }
+            IpcRequest::ListNotifications => {
+                IpcResponse::Notifications(self.notification_store.list())
+            }
+            IpcRequest::DismissNotification { id } => self.ipc_dismiss_notification(&id).await,
+            IpcRequest::ClearNotifications => self.ipc_clear_notifications().await,
+        }
+    }
+
+    async fn ipc_dismiss_notification(&self, id: &str) -> IpcResponse {
+        let Some(peer_id) = self.notification_store.remove_by_id(id) else {
+            return IpcResponse::Ok {
+                message: "notification already dismissed".to_owned(),
+            };
+        };
+        if let Some(session) = self.get_session(&peer_id).await
+            && session.trusted.load(Ordering::Acquire)
+        {
+            let _ = session
+                .tx
+                .send(PacketPayload::Feature {
+                    capability: Capability::notifications(),
+                    action: "dismiss".to_owned(),
+                    body: serde_json::json!({ "id": id }),
+                })
+                .await;
+        }
+        IpcResponse::Ok {
+            message: format!("dismissed notification {id}"),
+        }
+    }
+
+    async fn ipc_clear_notifications(&self) -> IpcResponse {
+        let peers = self.notification_store.clear_all();
+        for peer_id in peers {
+            if let Some(session) = self.get_session(&peer_id).await
+                && session.trusted.load(Ordering::Acquire)
+            {
+                let _ = session
+                    .tx
+                    .send(PacketPayload::Feature {
+                        capability: Capability::notifications(),
+                        action: "clear".to_owned(),
+                        body: serde_json::json!({}),
+                    })
+                    .await;
+            }
+        }
+        IpcResponse::Ok {
+            message: "cleared notifications".to_owned(),
         }
     }
 
@@ -935,6 +1003,7 @@ impl DaemonState {
             name: session.peer_info.name.clone(),
             accepted: true,
         });
+        push_initial_telemetry(&session);
 
         IpcResponse::Ok {
             message: format!("paired with {} ({device_id})", session.peer_info.name),
@@ -1144,7 +1213,7 @@ impl DaemonRuntime {
     pub async fn start(
         paths: AppPaths,
         config: DaemonConfig,
-        features: FeatureRegistry,
+        mut features: FeatureRegistry,
     ) -> Result<DaemonHandle, DaemonError> {
         paths.ensure_dirs()?;
 
@@ -1153,6 +1222,13 @@ impl DaemonRuntime {
         let linked_phone = LinkedPhoneStore::open(paths.linked_phone_file());
         let devices = DeviceRegistry::new();
         devices.seed_trusted(trust_store.list()?);
+
+        let telemetry_store = TelemetryStore::default();
+        let notification_store = NotificationStore::default();
+        features.register(Arc::new(TelemetryFeature::new(telemetry_store.clone())));
+        features.register(Arc::new(NotificationsFeature::new(
+            notification_store.clone(),
+        )));
 
         let bind_addr = SocketAddr::new(config.listen_addr, config.tcp_port);
         let tls_server = TlsServer::bind(bind_addr, &identity).await?;
@@ -1176,6 +1252,8 @@ impl DaemonRuntime {
             linked_phone,
             devices,
             features,
+            telemetry_store,
+            notification_store,
             event_bus: EventBus::default(),
             sessions: RwLock::new(HashMap::new()),
             tcp_addr,
@@ -1186,55 +1264,16 @@ impl DaemonRuntime {
         });
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let mut tasks = Vec::new();
-
-        tasks.push(spawn_tls_accept_loop(
+        let tasks = spawn_background_tasks(
+            Arc::clone(&state),
             tls_server,
-            Arc::clone(&state),
-            shutdown_rx.clone(),
-        ));
-
-        tasks.push(spawn_ipc_loop(
             ipc_server,
-            Arc::clone(&state),
-            shutdown_rx.clone(),
-        ));
-
-        if let Some(rfcomm) = rfcomm_server {
-            tasks.push(spawn_bt_rfcomm_loop(
-                rfcomm,
-                Arc::clone(&state),
-                shutdown_rx.clone(),
-            ));
-        }
-
-        if let Some(bt) = bluetooth {
-            match bt.spawn_watcher().await {
-                Ok(rx) => {
-                    tasks.push(spawn_bt_event_bridge(
-                        rx,
-                        Arc::clone(&state),
-                        shutdown_rx.clone(),
-                    ));
-                }
-                Err(err) => {
-                    tracing::warn!(%err, "failed to subscribe to BlueZ D-Bus signals");
-                }
-            }
-        }
-
-        if let Some(disc) = discovery {
-            tasks.push(spawn_discovery_recv_loop(
-                Arc::clone(&disc),
-                Arc::clone(&state),
-                shutdown_rx.clone(),
-            ));
-            tasks.push(spawn_discovery_broadcast_loop(
-                disc,
-                Arc::clone(&state),
-                shutdown_rx,
-            ));
-        }
+            rfcomm_server,
+            bluetooth,
+            discovery,
+            shutdown_rx,
+        )
+        .await;
 
         tracing::info!(
             device_id = %identity.device_id(),
@@ -1255,6 +1294,55 @@ impl DaemonRuntime {
             fingerprint: identity.fingerprint(),
         })
     }
+}
+
+async fn spawn_background_tasks(
+    state: Arc<DaemonState>,
+    tls_server: TlsServer,
+    ipc_server: IpcServer,
+    rfcomm_server: Option<RfcommProfileServer>,
+    bluetooth: Option<BluezManager>,
+    discovery: Option<Arc<LanDiscovery>>,
+    shutdown_rx: watch::Receiver<bool>,
+) -> Vec<JoinHandle<()>> {
+    let mut tasks = vec![
+        spawn_tls_accept_loop(tls_server, Arc::clone(&state), shutdown_rx.clone()),
+        spawn_ipc_loop(ipc_server, Arc::clone(&state), shutdown_rx.clone()),
+    ];
+
+    if let Some(rfcomm) = rfcomm_server {
+        tasks.push(spawn_bt_rfcomm_loop(
+            rfcomm,
+            Arc::clone(&state),
+            shutdown_rx.clone(),
+        ));
+    }
+
+    if let Some(bt) = bluetooth {
+        match bt.spawn_watcher().await {
+            Ok(rx) => {
+                tasks.push(spawn_bt_event_bridge(
+                    rx,
+                    Arc::clone(&state),
+                    shutdown_rx.clone(),
+                ));
+            }
+            Err(err) => {
+                tracing::warn!(%err, "failed to subscribe to BlueZ D-Bus signals");
+            }
+        }
+    }
+
+    if let Some(disc) = discovery {
+        tasks.push(spawn_discovery_recv_loop(
+            Arc::clone(&disc),
+            Arc::clone(&state),
+            shutdown_rx.clone(),
+        ));
+        tasks.push(spawn_discovery_broadcast_loop(disc, state, shutdown_rx));
+    }
+
+    tasks
 }
 
 fn spawn_tls_accept_loop(
@@ -1569,4 +1657,29 @@ fn spawn_bt_event_bridge(
             }
         }
     })
+}
+
+/// Immediately sends live Linux host telemetry to a newly trusted companion peer
+/// and requests its exact battery/device telemetry in return.
+fn push_initial_telemetry(session: &Arc<ActiveSession>) {
+    let tx = session.tx.clone();
+    tokio::spawn(async move {
+        let host = collect_host_telemetry();
+        if let Ok(body) = serde_json::to_value(&host) {
+            let _ = tx
+                .send(PacketPayload::Feature {
+                    capability: Capability::telemetry(),
+                    action: "report".to_owned(),
+                    body,
+                })
+                .await;
+        }
+        let _ = tx
+            .send(PacketPayload::Feature {
+                capability: Capability::telemetry(),
+                action: "request".to_owned(),
+                body: serde_json::json!({}),
+            })
+            .await;
+    });
 }

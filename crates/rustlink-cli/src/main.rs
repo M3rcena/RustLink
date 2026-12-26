@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -69,6 +70,12 @@ enum Command {
     },
     /// Stream live daemon events (Wi-Fi + Bluetooth) in real time.
     Watch,
+    /// Show live Linux host telemetry (battery, OS, model, RAM) shared with mobile.
+    HostTelemetry,
+    /// Show exact live telemetry reported by a connected companion phone.
+    PeerTelemetry,
+    /// List active mirrored phone notifications.
+    Notifications,
     /// Manage Bluetooth connections, scanning, live telemetry, and RFCOMM links.
     Bt {
         #[command(subcommand)]
@@ -247,6 +254,9 @@ fn command_to_request(cmd: Command) -> Result<IpcRequest, String> {
                 body: parsed_body,
             }
         }
+        Command::HostTelemetry => IpcRequest::GetHostTelemetry,
+        Command::PeerTelemetry => IpcRequest::GetPeerTelemetry,
+        Command::Notifications => IpcRequest::ListNotifications,
         Command::Bt { action } => match action {
             BtCommand::Status => IpcRequest::BtStatus,
             BtCommand::Devices => IpcRequest::BtDevices,
@@ -348,6 +358,28 @@ fn render_response(response: &IpcResponse, identity_only: bool) -> Result<(), St
                 .as_deref()
                 .map_or_else(String::new, |m| format!("  message=\"{m}\""));
             write_stdout(&format!("Pong from {device_id}: rtt={rtt_ms}ms{suffix}"))
+        }
+        IpcResponse::HostTelemetry(t) => render_telemetry("Linux Host Telemetry", t),
+        IpcResponse::PeerTelemetry(peer) => peer.as_ref().map_or_else(
+            || write_stdout("No exact companion telemetry received yet."),
+            |info| {
+                render_telemetry(
+                    &format!("Companion Telemetry ({})", info.device_id),
+                    &info.telemetry,
+                )
+            },
+        ),
+        IpcResponse::Notifications(list) => {
+            if list.is_empty() {
+                write_stdout("No active phone notifications.")
+            } else {
+                let mut out = String::new();
+                for item in list {
+                    let n = &item.notification;
+                    let _ = writeln!(out, "[{}] {} — {}: {}", n.id, n.app_name, n.title, n.body);
+                }
+                write_stdout(out.trim_end())
+            }
         }
         IpcResponse::Ok { message } => write_stdout(message),
         IpcResponse::Subscribed => write_stdout("Subscribed to live events."),
@@ -645,6 +677,29 @@ fn format_event(event: &LinkEvent) -> String {
         }
         LinkEvent::BluetoothDeviceRemoved { address } => format!("[bt:removed] {address}"),
     }
+}
+
+fn render_telemetry(heading: &str, t: &rustlink_protocol::DeviceTelemetry) -> Result<(), String> {
+    let mut out = format!("{heading}\n");
+    let batt = t
+        .battery_percent
+        .map_or_else(|| "none".to_owned(), |p| format!("{p}%"));
+    let charge = match t.charging {
+        Some(true) => " (charging)",
+        Some(false) => " (discharging)",
+        None => "",
+    };
+    let _ = writeln!(out, "Battery:  {batt}{charge}");
+    if let Some(os) = &t.os_name {
+        let _ = writeln!(out, "OS:       {os}");
+    }
+    if let Some(model) = &t.device_model {
+        let _ = writeln!(out, "Model:    {model}");
+    }
+    if let (Some(used), Some(total)) = (t.memory_used_mb, t.memory_total_mb) {
+        let _ = writeln!(out, "Memory:   {used} MiB / {total} MiB");
+    }
+    write_stdout(out.trim_end())
 }
 
 fn write_stdout(text: &str) -> Result<(), String> {

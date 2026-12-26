@@ -110,10 +110,28 @@ impl FeatureRegistry {
         }
     }
 
-    /// Creates a registry populated with RustLink's built-in base features (`ping`).
+    /// Creates a registry populated with RustLink's built-in features (`ping`,
+    /// `telemetry`, `notifications`) backed by fresh in-memory stores.
     pub fn with_defaults() -> Self {
+        Self::with_stores(
+            crate::live_state::TelemetryStore::default(),
+            crate::live_state::NotificationStore::default(),
+        )
+    }
+
+    /// Creates a registry with built-in features wired to caller-owned live stores.
+    pub fn with_stores(
+        telemetry: crate::live_state::TelemetryStore,
+        notifications: crate::live_state::NotificationStore,
+    ) -> Self {
         let mut registry = Self::new();
         registry.register(Arc::new(PingFeature));
+        registry.register(Arc::new(crate::live_state::TelemetryFeature::new(
+            telemetry,
+        )));
+        registry.register(Arc::new(crate::live_state::NotificationsFeature::new(
+            notifications,
+        )));
         registry
     }
 

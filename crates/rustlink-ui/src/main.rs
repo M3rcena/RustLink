@@ -22,14 +22,14 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
 use rustlink_bluetooth::{
     BtAddress, BtDeviceInfo, BtMediaCommand, BtProfileCapability, RUSTLINK_BT_SERVICE_UUID,
 };
-use rustlink_core::AppPaths;
-use rustlink_ipc::{IpcClient, IpcRequest, IpcResponse, LinkedPhoneInfo};
+use rustlink_core::{AppPaths, PeerNotification};
+use rustlink_ipc::{IpcClient, IpcRequest, IpcResponse, LinkedPhoneInfo, PeerTelemetryInfo};
 use rustlinkd::DaemonHandle;
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 use tracing_subscriber::EnvFilter;
@@ -38,7 +38,9 @@ use crate::backend::{
     DaemonSnapshot, ensure_local_daemon, fetch_snapshot, format_event_parts, send_ipc,
     summarize_ipc_response,
 };
-use crate::generated::{BtCandidateRow, EventRow, FeatureRow, MainWindow, SplashWindow, Theme};
+use crate::generated::{
+    BtCandidateRow, EventRow, FeatureRow, MainWindow, NotificationRow, SplashWindow, Theme,
+};
 
 const MAX_EVENT_LOG: usize = 120;
 const REFRESH_MIN_INTERVAL: Duration = Duration::from_millis(350);
@@ -558,6 +560,15 @@ fn wire_linked_phone_actions(win: &MainWindow, ctx: &Arc<UiContext>) {
             true,
         );
     });
+    let c = Arc::clone(ctx);
+    win.on_dismiss_notification(move |id| {
+        c.dispatch_ipc(IpcRequest::DismissNotification { id: id.to_string() }, true);
+    });
+
+    let c = Arc::clone(ctx);
+    win.on_clear_notifications(move || {
+        c.dispatch_ipc(IpcRequest::ClearNotifications, true);
+    });
 }
 
 fn current_linked_bt_address(weak: &Weak<MainWindow>) -> Option<BtAddress> {
@@ -654,7 +665,12 @@ fn apply_snapshot_direct(
 
     apply_bt_adapter_and_qr(win, snap, last_qr_uri);
     apply_bt_candidates(win, &snap.bt_devices, show_all_bt_devices);
-    apply_linked_phone(win, snap.linked_phone.as_ref());
+    apply_linked_phone(
+        win,
+        snap.linked_phone.as_ref(),
+        snap.peer_telemetry.as_ref(),
+    );
+    apply_notifications(win, &snap.notifications);
 }
 
 fn apply_bt_adapter_and_qr(
@@ -786,25 +802,37 @@ const fn short_profile_tag(cap: BtProfileCapability) -> Option<&'static str> {
     }
 }
 
-fn apply_linked_phone(win: &MainWindow, linked: Option<&LinkedPhoneInfo>) {
+fn apply_linked_phone(
+    win: &MainWindow,
+    linked: Option<&LinkedPhoneInfo>,
+    peer_telemetry: Option<&PeerTelemetryInfo>,
+) {
     let Some(info) = linked else {
         win.set_is_phone_linked(false);
         win.set_linked_phone_name(String::new().into());
         win.set_linked_phone_address(String::new().into());
         win.set_linked_phone_connected(false);
+        win.set_linked_battery_exact(false);
+        win.set_linked_battery_charging(false);
         return;
     };
 
     win.set_is_phone_linked(true);
     win.set_linked_phone_address(info.address.to_string().into());
 
+    let exact_pct = peer_telemetry.and_then(|p| p.telemetry.battery_percent);
+    let exact_charging = peer_telemetry.and_then(|p| p.telemetry.charging);
+
     if let Some(live) = &info.live {
         win.set_linked_phone_name(live.name.as_str().into());
         win.set_linked_phone_connected(live.connected);
         win.set_linked_phone_paired(live.paired);
         win.set_linked_phone_trusted(live.trusted);
-        win.set_linked_has_battery(live.battery_percent.is_some());
-        win.set_linked_battery_percent(i32::from(live.battery_percent.unwrap_or(0)));
+        let pct = exact_pct.or(live.battery_percent);
+        win.set_linked_has_battery(pct.is_some());
+        win.set_linked_battery_percent(i32::from(pct.unwrap_or(0)));
+        win.set_linked_battery_exact(exact_pct.is_some());
+        win.set_linked_battery_charging(exact_charging.unwrap_or(false));
         win.set_linked_rssi_text(
             live.rssi
                 .map_or_else(String::new, |r| format!("{r} dBm"))
@@ -818,11 +846,51 @@ fn apply_linked_phone(win: &MainWindow, linked: Option<&LinkedPhoneInfo>) {
         win.set_linked_phone_connected(false);
         win.set_linked_phone_paired(false);
         win.set_linked_phone_trusted(false);
-        win.set_linked_has_battery(false);
-        win.set_linked_battery_percent(0);
+        win.set_linked_has_battery(exact_pct.is_some());
+        win.set_linked_battery_percent(i32::from(exact_pct.unwrap_or(0)));
+        win.set_linked_battery_exact(exact_pct.is_some());
+        win.set_linked_battery_charging(exact_charging.unwrap_or(false));
         win.set_linked_rssi_text(String::new().into());
         apply_linked_media(win, None);
         apply_linked_profiles(win, &[]);
+    }
+}
+
+fn apply_notifications(win: &MainWindow, items: &[PeerNotification]) {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+
+    let rows: Vec<NotificationRow> = items
+        .iter()
+        .map(|entry| {
+            let n = &entry.notification;
+            NotificationRow {
+                id: n.id.as_str().into(),
+                source: n.app_name.as_str().into(),
+                title: n.title.as_str().into(),
+                body: n.body.as_str().into(),
+                time_text: format_relative_time(now_ms, n.timestamp_ms).into(),
+                dismissable: n.dismissable,
+            }
+        })
+        .collect();
+    win.set_notifications(ModelRc::new(VecModel::from(rows)));
+}
+
+fn format_relative_time(now_ms: u64, ts_ms: u64) -> String {
+    if ts_ms == 0 || now_ms <= ts_ms {
+        return "Just now".to_owned();
+    }
+    let secs = (now_ms - ts_ms) / 1000;
+    if secs < 60 {
+        "Just now".to_owned()
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h ago", secs / 3600)
+    } else {
+        format!("{}d ago", secs / 86_400)
     }
 }
 

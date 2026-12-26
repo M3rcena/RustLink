@@ -4,13 +4,17 @@ pub mod capability;
 pub mod device;
 pub mod discovery;
 pub mod frame;
+pub mod notifications;
 pub mod packet;
+pub mod telemetry;
 
 pub use capability::{Capability, CapabilityError};
 pub use device::{DeviceId, DeviceIdError, DeviceInfo, DeviceType};
 pub use discovery::{BEACON_MAGIC, DiscoveryBeacon, MAX_BEACON_SIZE};
 pub use frame::{FRAME_HEADER_LEN, FrameError, MAX_FRAME_SIZE, decode_frame, encode_frame};
+pub use notifications::{MAX_ACTIVE_NOTIFICATIONS, PhoneNotification};
 pub use packet::{Envelope, PacketPayload};
+pub use telemetry::{DeviceTelemetry, PowerSource};
 
 /// Current wire protocol revision. Incremented on breaking envelope changes.
 pub const PROTOCOL_VERSION: u16 = 1;

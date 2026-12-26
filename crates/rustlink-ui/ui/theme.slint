@@ -22,6 +22,15 @@ export struct BtCandidateRow {
     profiles_summary: string,
 }
 
+export struct NotificationRow {
+    id: string,
+    source: string,
+    title: string,
+    body: string,
+    time_text: string,
+    dismissable: bool,
+}
+
 export global Theme {
     in-out property <bool> is_dark: true;
     // 0: Ocean Blue, 1: Cyber Purple, 2: Emerald, 3: Crimson Rose, 4: Amber Gold

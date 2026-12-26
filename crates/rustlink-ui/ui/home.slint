@@ -216,6 +216,8 @@ export component HomeView {
     in property <bool> phone_connected: false;
     in property <bool> has_battery: false;
     in property <int> battery_percent: 0;
+    in property <bool> battery_is_exact: false;
+    in property <bool> battery_charging: false;
 
     // Live AVRCP media state
     in property <bool> has_media: false;
@@ -231,6 +233,8 @@ export component HomeView {
     callback switch_phone();
     callback refresh_phone();
     callback media_command(string);
+    callback dismiss_notification(string);
+    callback clear_notifications();
     callback open_tab(int);
     callback select_theme_preset(int);
     callback toggle_theme();
@@ -389,11 +393,13 @@ export component HomeView {
                             Text {
                                 text: !root.has_battery
                                     ? "Waiting for battery level"
-                                    : (root.battery_percent <= 20
-                                        ? "Battery running low — charge soon"
-                                        : (root.battery_percent <= 40
-                                            ? "Moderate charge remaining"
-                                            : "Healthy charge level"));
+                                    : (root.battery_charging
+                                        ? "Charging now"
+                                        : (root.battery_percent <= 20
+                                            ? "Battery running low — charge soon"
+                                            : (root.battery_percent <= 40
+                                                ? "Moderate charge remaining"
+                                                : "Healthy charge level")));
                                 color: Theme.text_secondary;
                                 font-size: 13px;
                                 wrap: word-wrap;
@@ -420,16 +426,22 @@ export component HomeView {
                             alignment: space-between;
 
                             Text {
-                                text: root.phone_connected
-                                    ? "Bluetooth HFP (20% steps)"
-                                    : "Phone disconnected";
+                                text: root.battery_is_exact
+                                    ? "Exact phone telemetry"
+                                    : (root.phone_connected
+                                        ? "Bluetooth HFP (20% steps)"
+                                        : "Phone disconnected");
                                 color: Theme.text_muted;
                                 font-size: 11.5px;
                                 font-weight: 600;
                             }
 
                             Text {
-                                text: root.has_battery ? "~\{root.battery_percent}%" : "";
+                                text: root.has_battery
+                                    ? (root.battery_is_exact
+                                        ? "\{root.battery_percent}%"
+                                        : "~\{root.battery_percent}%")
+                                    : "";
                                 color: Theme.text_muted;
                                 font-size: 11.5px;
                                 font-weight: 700;
@@ -679,14 +691,25 @@ export component HomeView {
                         }
                     }
 
-                    Text {
-                        text: root.notifications.length == 0
-                            ? "All caught up"
-                            : "\{root.notifications.length} recent";
-                        color: Theme.text_muted;
-                        font-size: 12px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: end;
+
+                        Text {
+                            text: root.notifications.length == 0
+                                ? "All caught up"
+                                : "\{root.notifications.length} recent";
+                            color: Theme.text_muted;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+
+                        if root.notifications.length > 0: SecondaryButton {
+                            btn_height: 28px;
+                            text: "Clear all";
+                            clicked => { root.clear_notifications(); }
+                        }
                     }
                 }
 
@@ -762,17 +785,51 @@ export component HomeView {
 
                                 HorizontalLayout {
                                     alignment: space-between;
+                                    spacing: 10px;
+
                                     Text {
                                         text: notif.source;
                                         color: Theme.accent;
                                         font-size: 11px;
                                         font-weight: 700;
+                                        vertical-alignment: center;
                                     }
-                                    Text {
-                                        text: notif.time_text;
-                                        color: Theme.text_muted;
-                                        font-size: 11px;
-                                        font-weight: 600;
+
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        alignment: end;
+
+                                        Text {
+                                            text: notif.time_text;
+                                            color: Theme.text_muted;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+
+                                        if notif.dismissable: Rectangle {
+                                            width: 22px;
+                                            height: 22px;
+                                            border-radius: 6px;
+                                            background: d_touch.has-hover ? Theme.bg_card_hover : transparent;
+
+                                            d_touch := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.dismiss_notification(notif.id); }
+                                            }
+
+                                            HorizontalLayout {
+                                                alignment: center;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    SvgIcon {
+                                                        commands: "M6 18L18 6M6 6l12 12";
+                                                        stroke_color: d_touch.has-hover ? Theme.text_primary : Theme.text_muted;
+                                                        size: 12px;
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 

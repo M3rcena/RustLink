@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use rustlink_bluetooth::BtDeviceInfo;
-use rustlink_core::{AppPaths, DaemonConfig, FeatureRegistry, LinkEvent};
+use rustlink_core::{AppPaths, DaemonConfig, FeatureRegistry, LinkEvent, PeerNotification};
 use rustlink_ipc::{
     BtStatusInfo, DaemonStatus, IpcClient, IpcRequest, IpcResponse, LinkedPhoneInfo,
+    PeerTelemetryInfo,
 };
 use rustlinkd::{DaemonHandle, DaemonRuntime};
 
@@ -13,6 +14,8 @@ pub(crate) struct DaemonSnapshot {
     pub(crate) bt_status: Option<BtStatusInfo>,
     pub(crate) bt_devices: Vec<BtDeviceInfo>,
     pub(crate) linked_phone: Option<LinkedPhoneInfo>,
+    pub(crate) peer_telemetry: Option<PeerTelemetryInfo>,
+    pub(crate) notifications: Vec<PeerNotification>,
 }
 
 /// Ensures a daemon is reachable on `paths.socket_path`, starting an embedded
@@ -66,11 +69,23 @@ pub(crate) async fn fetch_snapshot(socket_path: &Path) -> Result<DaemonSnapshot,
         _ => None,
     };
 
+    let peer_telemetry = match client.request(&IpcRequest::GetPeerTelemetry).await {
+        Ok(IpcResponse::PeerTelemetry(info)) => info,
+        _ => None,
+    };
+
+    let notifications = match client.request(&IpcRequest::ListNotifications).await {
+        Ok(IpcResponse::Notifications(list)) => list,
+        _ => Vec::new(),
+    };
+
     Ok(DaemonSnapshot {
         status,
         bt_status,
         bt_devices,
         linked_phone,
+        peer_telemetry,
+        notifications,
     })
 }
 
