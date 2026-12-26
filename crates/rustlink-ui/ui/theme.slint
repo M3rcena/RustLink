@@ -29,6 +29,22 @@ export struct NotificationRow {
     body: string,
     time_text: string,
     dismissable: bool,
+    icon: image,
+    has_icon: bool,
+    is_locked: bool,
+}
+
+export struct CallPreviewRow {
+    name: string,
+    detail: string,
+    time_text: string,
+    missed: bool,
+}
+
+export struct MessagePreviewRow {
+    sender: string,
+    snippet: string,
+    time_text: string,
 }
 
 export global Theme {

@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { NotificationRow, Theme } from "./theme.slint";
+import { CallPreviewRow, MessagePreviewRow, NotificationRow, Theme } from "./theme.slint";
 import {
     PrimaryGradientButton,
     SecondaryButton,
@@ -223,8 +223,10 @@ export component HomeView {
     in property <string> media_title: "";
     in property <string> media_artist: "";
 
-    // Live notifications feed
+    // Live notifications feed + Calls & Messages preview feeds
     in property <[NotificationRow]> notifications: [];
+    in property <[CallPreviewRow]> call_previews: [];
+    in property <[MessagePreviewRow]> message_previews: [];
 
     callback reconnect_phone();
     callback disconnect_phone();
@@ -619,13 +621,13 @@ export component HomeView {
                         background: Theme.bg_input;
                         clip: true;
 
-                        if root.has_media: Rectangle {
+                        if root.has_media && (root.media_status == "playing" || root.media_status == "paused"): Rectangle {
                             x: 0px;
                             y: 0px;
                             width: root.media_status == "playing" ? parent.width * 0.58 : parent.width * 0.25;
                             height: 100%;
                             border-radius: 2px;
-                            background: Theme.logo_gradient;
+                            background: Theme.accent;
                             animate width { duration: 240ms; easing: ease-out; }
                         }
                     }
@@ -633,199 +635,597 @@ export component HomeView {
             }
         }
 
-        // BOTTOM ROW: Full-Width Notifications Card
-        Rectangle {
+        // BOTTOM ROW: Compact Notifications Feed (Left) + Stacked Calls & Messages Previews (Right)
+        HorizontalLayout {
             vertical-stretch: 1;
-            min-height: 280px;
-            border-radius: 22px;
-            background: Theme.bg_card;
-            border-width: 1px;
-            border-color: Theme.border_subtle;
-            drop-shadow-blur: 18px;
-            drop-shadow-color: Theme.card_shadow_color;
-            drop-shadow-offset-y: 6px;
+            min-height: 290px;
+            spacing: 20px;
 
-            VerticalLayout {
-                padding: 24px;
-                spacing: 16px;
+            // LEFT (~58%): NOTIFICATIONS CARD
+            Rectangle {
+                min-width: 0px;
+                preferred-width: 0px;
+                horizontal-stretch: 3;
+                border-radius: 22px;
+                background: Theme.bg_card;
+                border-width: 1px;
+                border-color: Theme.border_subtle;
+                drop-shadow-blur: 18px;
+                drop-shadow-color: Theme.card_shadow_color;
+                drop-shadow-offset-y: 6px;
+                clip: true;
 
-                HorizontalLayout {
-                    alignment: space-between;
+                VerticalLayout {
+                    padding: 22px;
+                    spacing: 14px;
 
                     HorizontalLayout {
-                        spacing: 10px;
-                        VerticalLayout {
-                            alignment: center;
-                            SvgIcon {
-                                commands: "M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9";
-                                stroke_color: Theme.accent;
-                                size: 19px;
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                SvgIcon {
+                                    commands: "M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9";
+                                    stroke_color: Theme.accent;
+                                    size: 18px;
+                                }
+                            }
+                            Text {
+                                text: "Notifications";
+                                color: Theme.text_primary;
+                                font-size: 17px;
+                                font-weight: 800;
+                                vertical-alignment: center;
                             }
                         }
-                        Text {
-                            text: "Notifications";
-                            color: Theme.text_primary;
-                            font-size: 18px;
-                            font-weight: 800;
-                            vertical-alignment: center;
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: end;
+
+                            Text {
+                                text: root.notifications.length == 0
+                                    ? "All caught up"
+                                    : "\{root.notifications.length} recent";
+                                color: Theme.text_muted;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+
+                            if root.notifications.length > 0: SecondaryButton {
+                                btn_height: 28px;
+                                text: "Clear all";
+                                clicked => { root.clear_notifications(); }
+                            }
                         }
                     }
 
-                    HorizontalLayout {
-                        spacing: 10px;
-                        alignment: end;
-
-                        Text {
-                            text: root.notifications.length == 0
-                                ? "All caught up"
-                                : "\{root.notifications.length} recent";
-                            color: Theme.text_muted;
-                            font-size: 12px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-
-                        if root.notifications.length > 0: SecondaryButton {
-                            btn_height: 28px;
-                            text: "Clear all";
-                            clicked => { root.clear_notifications(); }
-                        }
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.border_subtle;
                     }
-                }
 
-                Rectangle {
-                    height: 1px;
-                    background: Theme.border_subtle;
-                }
-
-                if root.notifications.length == 0: VerticalLayout {
-                    vertical-stretch: 1;
-                    alignment: center;
-                    spacing: 12px;
-
-                    HorizontalLayout {
+                    if root.notifications.length == 0: VerticalLayout {
+                        vertical-stretch: 1;
                         alignment: center;
-                        Rectangle {
-                            width: 54px;
-                            height: 54px;
-                            border-radius: 16px;
-                            background: Theme.bg_card_secondary;
-                            border-width: 1px;
-                            border-color: Theme.border_subtle;
+                        spacing: 10px;
 
-                            HorizontalLayout {
-                                alignment: center;
-                                VerticalLayout {
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 48px;
+                                height: 48px;
+                                border-radius: 14px;
+                                background: Theme.bg_card_secondary;
+                                border-width: 1px;
+                                border-color: Theme.border_subtle;
+
+                                HorizontalLayout {
                                     alignment: center;
-                                    SvgIcon {
-                                        commands: "M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9";
-                                        stroke_color: Theme.text_muted;
-                                        size: 24px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SvgIcon {
+                                            commands: "M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9";
+                                            stroke_color: Theme.text_muted;
+                                            size: 22px;
+                                        }
                                     }
                                 }
                             }
                         }
+
+                        Text {
+                            text: "No new notifications";
+                            color: Theme.text_primary;
+                            font-size: 14.5px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: "Phone alerts will appear here and pop up on your desktop.";
+                            color: Theme.text_muted;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
                     }
 
-                    Text {
-                        text: "No new notifications";
-                        color: Theme.text_primary;
-                        font-size: 15.5px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                    }
+                    if root.notifications.length > 0: ScrollView {
+                        vertical-stretch: 1;
 
-                    Text {
-                        text: "Incoming calls, SMS messages, and phone alerts will appear here.";
-                        color: Theme.text_muted;
-                        font-size: 12.5px;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
-                    }
-                }
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: 9px;
+                            padding-right: 4px;
 
-                if root.notifications.length > 0: ScrollView {
-                    vertical-stretch: 1;
-
-                    VerticalLayout {
-                        alignment: start;
-                        spacing: 10px;
-                        padding-right: 4px;
-
-                        for notif in root.notifications: Rectangle {
-                            vertical-stretch: 0;
-                            border-radius: 14px;
-                            background: Theme.bg_card_secondary;
-                            border-width: 1px;
-                            border-color: Theme.border_subtle;
-
-                            VerticalLayout {
-                                padding: 14px;
-                                spacing: 4px;
+                            for notif in root.notifications: Rectangle {
+                                vertical-stretch: 0;
+                                border-radius: 14px;
+                                background: Theme.bg_card_secondary;
+                                border-width: 1px;
+                                border-color: Theme.border_subtle;
 
                                 HorizontalLayout {
-                                    alignment: space-between;
-                                    spacing: 10px;
+                                    padding: 12px;
+                                    spacing: 12px;
 
-                                    Text {
-                                        text: notif.source;
-                                        color: Theme.accent;
-                                        font-size: 11px;
-                                        font-weight: 700;
-                                        vertical-alignment: center;
-                                    }
+                                    // Phone App Icon (or subtle fallback icon)
+                                    VerticalLayout {
+                                        alignment: start;
+                                        padding-top: 2px;
+                                        Rectangle {
+                                            width: 34px;
+                                            height: 34px;
+                                            border-radius: 9px;
+                                            background: notif.has_icon ? transparent : Theme.accent.transparentize(0.84);
+                                            border-width: notif.has_icon ? 0px : 1px;
+                                            border-color: Theme.accent.transparentize(0.60);
+                                            clip: true;
 
-                                    HorizontalLayout {
-                                        spacing: 10px;
-                                        alignment: end;
-
-                                        Text {
-                                            text: notif.time_text;
-                                            color: Theme.text_muted;
-                                            font-size: 11px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                        }
-
-                                        if notif.dismissable: Rectangle {
-                                            width: 22px;
-                                            height: 22px;
-                                            border-radius: 6px;
-                                            background: d_touch.has-hover ? Theme.bg_card_hover : transparent;
-
-                                            d_touch := TouchArea {
-                                                mouse-cursor: pointer;
-                                                clicked => { root.dismiss_notification(notif.id); }
+                                            if notif.has_icon: Image {
+                                                width: 100%;
+                                                height: 100%;
+                                                source: notif.icon;
+                                                image-fit: contain;
                                             }
 
-                                            HorizontalLayout {
+                                            if !notif.has_icon: HorizontalLayout {
                                                 alignment: center;
                                                 VerticalLayout {
                                                     alignment: center;
                                                     SvgIcon {
-                                                        commands: "M6 18L18 6M6 6l12 12";
-                                                        stroke_color: d_touch.has-hover ? Theme.text_primary : Theme.text_muted;
-                                                        size: 12px;
+                                                        commands: notif.is_locked
+                                                            ? "M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z"
+                                                            : "M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9";
+                                                        stroke_color: Theme.accent;
+                                                        size: 16px;
                                                     }
                                                 }
                                             }
                                         }
                                     }
-                                }
 
+                                    // Notification content
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 3px;
+
+                                        HorizontalLayout {
+                                            alignment: space-between;
+                                            spacing: 8px;
+
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                alignment: start;
+
+                                                Text {
+                                                    text: notif.source;
+                                                    color: Theme.accent;
+                                                    font-size: 11px;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+
+                                                if notif.is_locked: HorizontalLayout {
+                                                    spacing: 3px;
+                                                    alignment: center;
+
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        SvgIcon {
+                                                            commands: "M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z";
+                                                            stroke_color: Theme.text_muted;
+                                                            size: 11px;
+                                                        }
+                                                    }
+                                                    Text {
+                                                        text: "Locked";
+                                                        color: Theme.text_muted;
+                                                        font-size: 10.5px;
+                                                        font-weight: 700;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 8px;
+                                                alignment: end;
+
+                                                Text {
+                                                    text: notif.time_text;
+                                                    color: Theme.text_muted;
+                                                    font-size: 10.5px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+
+                                                if notif.dismissable: Rectangle {
+                                                    width: 22px;
+                                                    height: 22px;
+                                                    border-radius: 6px;
+                                                    background: d_touch.has-hover ? Theme.bg_card_hover : transparent;
+
+                                                    d_touch := TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => { root.dismiss_notification(notif.id); }
+                                                    }
+
+                                                    HorizontalLayout {
+                                                        alignment: center;
+                                                        VerticalLayout {
+                                                            alignment: center;
+                                                            SvgIcon {
+                                                                commands: "M6 18L18 6M6 6l12 12";
+                                                                stroke_color: d_touch.has-hover ? Theme.text_primary : Theme.text_muted;
+                                                                size: 12px;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if !notif.is_locked && notif.title != "" && notif.title != notif.source: Text {
+                                            text: notif.title;
+                                            color: Theme.text_primary;
+                                            font-size: 13.5px;
+                                            font-weight: 700;
+                                            overflow: elide;
+                                        }
+
+                                        if notif.body != "": Text {
+                                            text: notif.body;
+                                            color: notif.is_locked ? Theme.text_muted : Theme.text_secondary;
+                                            font-size: 12px;
+                                            font-italic: notif.is_locked;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // RIGHT (~42%): TWO STACKED PREVIEW BOXES (Latest Calls + Latest Messages)
+            VerticalLayout {
+                min-width: 0px;
+                preferred-width: 0px;
+                horizontal-stretch: 2;
+                spacing: 18px;
+
+                // TOP STACKED CARD: LATEST CALLS PREVIEW
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 136px;
+                    border-radius: 22px;
+                    background: Theme.bg_card;
+                    border-width: 1px;
+                    border-color: Theme.border_subtle;
+                    drop-shadow-blur: 18px;
+                    drop-shadow-color: Theme.card_shadow_color;
+                    drop-shadow-offset-y: 6px;
+                    clip: true;
+
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 12px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                spacing: 9px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    SvgIcon {
+                                        commands: "M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z";
+                                        stroke_color: Theme.accent;
+                                        size: 17px;
+                                    }
+                                }
                                 Text {
-                                    text: notif.title;
+                                    text: "Latest Calls";
                                     color: Theme.text_primary;
-                                    font-size: 13.5px;
-                                    font-weight: 700;
-                                    overflow: elide;
+                                    font-size: 16px;
+                                    font-weight: 800;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Rectangle {
+                                height: 26px;
+                                border-radius: 8px;
+                                background: open_calls.has-hover ? Theme.bg_card_secondary : transparent;
+                                animate background { duration: 140ms; }
+
+                                open_calls := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open_tab(2); }
                                 }
 
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 6px;
+                                    spacing: 3px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "View all";
+                                        color: open_calls.has-hover ? Theme.accent : Theme.text_secondary;
+                                        font-size: 11.5px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SvgIcon {
+                                            commands: "M9 5l7 7-7 7";
+                                            stroke_color: open_calls.has-hover ? Theme.accent : Theme.text_muted;
+                                            size: 12px;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: Theme.border_subtle;
+                        }
+
+                        if root.call_previews.length == 0: VerticalLayout {
+                            vertical-stretch: 1;
+                            alignment: center;
+                            spacing: 4px;
+
+                            Text {
+                                text: "No recent calls";
+                                color: Theme.text_primary;
+                                font-size: 13.5px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                            }
+
+                            Text {
+                                text: "Recent calls will preview here.";
+                                color: Theme.text_muted;
+                                font-size: 11.5px;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if root.call_previews.length > 0: VerticalLayout {
+                            vertical-stretch: 1;
+                            alignment: start;
+                            spacing: 8px;
+
+                            for call in root.call_previews: Rectangle {
+                                vertical-stretch: 0;
+                                border-radius: 11px;
+                                background: Theme.bg_card_secondary;
+                                border-width: 1px;
+                                border-color: Theme.border_subtle;
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    padding-top: 9px;
+                                    padding-bottom: 9px;
+                                    alignment: space-between;
+                                    spacing: 10px;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+
+                                        Text {
+                                            text: call.name;
+                                            color: call.missed ? Theme.danger : Theme.text_primary;
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            overflow: elide;
+                                        }
+
+                                        if call.detail != "": Text {
+                                            text: call.detail;
+                                            color: Theme.text_muted;
+                                            font-size: 11.5px;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: call.time_text;
+                                        color: Theme.text_muted;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // BOTTOM STACKED CARD: LATEST MESSAGES PREVIEW
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 136px;
+                    border-radius: 22px;
+                    background: Theme.bg_card;
+                    border-width: 1px;
+                    border-color: Theme.border_subtle;
+                    drop-shadow-blur: 18px;
+                    drop-shadow-color: Theme.card_shadow_color;
+                    drop-shadow-offset-y: 6px;
+                    clip: true;
+
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 12px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                spacing: 9px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    SvgIcon {
+                                        commands: "M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z";
+                                        stroke_color: Theme.accent;
+                                        size: 17px;
+                                    }
+                                }
                                 Text {
-                                    text: notif.body;
-                                    color: Theme.text_secondary;
-                                    font-size: 12px;
-                                    wrap: word-wrap;
+                                    text: "Latest Messages";
+                                    color: Theme.text_primary;
+                                    font-size: 16px;
+                                    font-weight: 800;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Rectangle {
+                                height: 26px;
+                                border-radius: 8px;
+                                background: open_msgs.has-hover ? Theme.bg_card_secondary : transparent;
+                                animate background { duration: 140ms; }
+
+                                open_msgs := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open_tab(3); }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 6px;
+                                    spacing: 3px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "View all";
+                                        color: open_msgs.has-hover ? Theme.accent : Theme.text_secondary;
+                                        font-size: 11.5px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SvgIcon {
+                                            commands: "M9 5l7 7-7 7";
+                                            stroke_color: open_msgs.has-hover ? Theme.accent : Theme.text_muted;
+                                            size: 12px;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: Theme.border_subtle;
+                        }
+
+                        if root.message_previews.length == 0: VerticalLayout {
+                            vertical-stretch: 1;
+                            alignment: center;
+                            spacing: 4px;
+
+                            Text {
+                                text: "No recent messages";
+                                color: Theme.text_primary;
+                                font-size: 13.5px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                            }
+
+                            Text {
+                                text: "Latest messages will preview here.";
+                                color: Theme.text_muted;
+                                font-size: 11.5px;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if root.message_previews.length > 0: VerticalLayout {
+                            vertical-stretch: 1;
+                            alignment: start;
+                            spacing: 8px;
+
+                            for msg in root.message_previews: Rectangle {
+                                vertical-stretch: 0;
+                                border-radius: 11px;
+                                background: Theme.bg_card_secondary;
+                                border-width: 1px;
+                                border-color: Theme.border_subtle;
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    padding-top: 9px;
+                                    padding-bottom: 9px;
+                                    alignment: space-between;
+                                    spacing: 10px;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+
+                                        Text {
+                                            text: msg.sender;
+                                            color: Theme.text_primary;
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            overflow: elide;
+                                        }
+
+                                        if msg.snippet != "": Text {
+                                            text: msg.snippet;
+                                            color: Theme.text_secondary;
+                                            font-size: 11.5px;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: msg.time_text;
+                                        color: Theme.text_muted;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
                                 }
                             }
                         }

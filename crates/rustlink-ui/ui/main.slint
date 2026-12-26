@@ -1,5 +1,13 @@
 import { ScrollView } from "std-widgets.slint";
-import { BtCandidateRow, EventRow, FeatureRow, NotificationRow, Theme } from "./theme.slint";
+import {
+    BtCandidateRow,
+    CallPreviewRow,
+    EventRow,
+    FeatureRow,
+    MessagePreviewRow,
+    NotificationRow,
+    Theme,
+} from "./theme.slint";
 import {
     BrandLogo,
     BrandMark,
@@ -14,7 +22,16 @@ import { WelcomeView } from "./welcome.slint";
 import { HomeView } from "./home.slint";
 import { MediaView } from "./media.slint";
 
-export { BtCandidateRow, EventRow, FeatureRow, NotificationRow, Theme, SplashWindow }
+export {
+    BtCandidateRow,
+    CallPreviewRow,
+    EventRow,
+    FeatureRow,
+    MessagePreviewRow,
+    NotificationRow,
+    Theme,
+    SplashWindow,
+}
 
 component SidebarNavItem {
     in property <string> label: "";
@@ -284,6 +301,8 @@ export component MainWindow inherits Window {
     // Models
     in-out property <[BtCandidateRow]> bt_candidates: [];
     in-out property <[NotificationRow]> notifications: [];
+    in-out property <[CallPreviewRow]> call_previews: [];
+    in-out property <[MessagePreviewRow]> message_previews: [];
     in-out property <[EventRow]> events: [];
     in-out property <[FeatureRow]> features: [];
 
@@ -690,6 +709,8 @@ export component MainWindow inherits Window {
                     media_title: root.linked_media_title;
                     media_artist: root.linked_media_artist;
                     notifications: root.notifications;
+                    call_previews: root.call_previews;
+                    message_previews: root.message_previews;
 
                     reconnect_phone => { root.reconnect_linked_phone(); }
                     disconnect_phone => { root.disconnect_linked_phone(); }

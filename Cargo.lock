@@ -4254,17 +4254,21 @@ dependencies = [
 name = "rustlink-ui"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "clap",
+ "png",
  "qrcode",
  "rustlink-bluetooth",
  "rustlink-core",
  "rustlink-ipc",
  "rustlink-protocol",
  "rustlinkd",
+ "serde_json",
  "slint",
  "slint-build",
  "tokio",
  "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]

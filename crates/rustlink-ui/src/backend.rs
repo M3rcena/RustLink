@@ -235,15 +235,46 @@ pub(crate) fn format_event_parts(event: &LinkEvent) -> (&'static str, &'static s
             capability,
             action,
             body,
-        } => (
-            "PLUGIN",
-            "info",
-            format!("{capability}:{action} from {device_id} -> {body}"),
-        ),
+        } => format_feature_event_parts(*device_id, capability.as_str(), action, body),
         LinkEvent::BluetoothDeviceUpdated { .. } | LinkEvent::BluetoothDeviceRemoved { .. } => {
             format_bt_event_parts(event)
         }
     }
+}
+
+fn format_feature_event_parts(
+    device_id: rustlink_protocol::DeviceId,
+    capability: &str,
+    action: &str,
+    body: &serde_json::Value,
+) -> (&'static str, &'static str, String) {
+    if capability == "rustlink.notifications" && action == "posted" {
+        let app = body
+            .get("app_name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Phone");
+        let title = body
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let locked = body
+            .get("is_locked")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let detail = if locked {
+            format!("{app} (locked — content hidden)")
+        } else if title.is_empty() || title == app {
+            app.to_owned()
+        } else {
+            format!("{app}: {title}")
+        };
+        return ("NOTIFY", "info", detail);
+    }
+    (
+        "PLUGIN",
+        "info",
+        format!("{capability}:{action} from {device_id} -> {body}"),
+    )
 }
 
 fn opt_quote(msg: Option<&str>) -> String {

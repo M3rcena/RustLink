@@ -1,4 +1,6 @@
 mod backend;
+mod desktop_notify;
+mod icon_cache;
 mod qr;
 
 #[allow(
@@ -28,11 +30,11 @@ use clap::Parser;
 use rustlink_bluetooth::{
     BtAddress, BtDeviceInfo, BtMediaCommand, BtProfileCapability, RUSTLINK_BT_SERVICE_UUID,
 };
-use rustlink_core::{AppPaths, DeviceRecord, PairingState, PeerNotification};
+use rustlink_core::{AppPaths, DeviceRecord, LinkEvent, PairingState, PeerNotification};
 use rustlink_ipc::{IpcClient, IpcRequest, IpcResponse, LinkedPhoneInfo, PeerTelemetryInfo};
-use rustlink_protocol::DeviceId;
+use rustlink_protocol::{DeviceId, PhoneNotification};
 use rustlinkd::DaemonHandle;
-use slint::{ComponentHandle, ModelRc, VecModel, Weak};
+use slint::{ComponentHandle, Image, ModelRc, VecModel, Weak};
 use tracing_subscriber::EnvFilter;
 
 use crate::backend::{
@@ -40,8 +42,10 @@ use crate::backend::{
     summarize_ipc_response,
 };
 use crate::generated::{
-    BtCandidateRow, EventRow, FeatureRow, MainWindow, NotificationRow, SplashWindow, Theme,
+    BtCandidateRow, CallPreviewRow, EventRow, FeatureRow, MainWindow, MessagePreviewRow,
+    NotificationRow, SplashWindow, Theme,
 };
+use crate::icon_cache::SlintIconCache;
 
 const MAX_EVENT_LOG: usize = 120;
 const REFRESH_MIN_INTERVAL: Duration = Duration::from_millis(350);
@@ -72,37 +76,60 @@ struct UiContext {
     show_all_bt_devices: Arc<AtomicBool>,
     scan_owned_by_ui: Arc<AtomicBool>,
     last_qr_uri: Arc<Mutex<String>>,
+    icon_cache: Arc<Mutex<SlintIconCache>>,
     last_refresh_at: Arc<Mutex<Option<Instant>>>,
+    trailing_refresh_scheduled: Arc<AtomicBool>,
     events: Arc<Mutex<VecDeque<EventRow>>>,
     main_weak: Weak<MainWindow>,
 }
 
 impl UiContext {
     fn refresh(&self) {
+        if let Ok(mut guard) = self.last_refresh_at.lock() {
+            *guard = Some(Instant::now());
+        }
         let sock = self.socket_path.clone();
         let show_all = self.show_all_bt_devices.load(Ordering::Relaxed);
         let qr_cache = Arc::clone(&self.last_qr_uri);
+        let icon_cache = Arc::clone(&self.icon_cache);
         let weak = self.main_weak.clone();
         self.rt.spawn(async move {
             match fetch_snapshot(&sock).await {
-                Ok(snap) => apply_snapshot_on_ui(weak, snap, show_all, qr_cache),
+                Ok(snap) => apply_snapshot_on_ui(weak, snap, show_all, qr_cache, icon_cache),
                 Err(err) => set_notice_on_ui(weak, err, true),
             }
         });
     }
 
-    fn refresh_throttled(&self) {
+    fn refresh_throttled(self: &Arc<Self>) {
         let now = Instant::now();
-        let should_run = self.last_refresh_at.lock().map_or(true, |mut guard| {
-            if guard.is_some_and(|prev| now.duration_since(prev) < REFRESH_MIN_INTERVAL) {
-                false
-            } else {
-                *guard = Some(now);
-                true
+        let remaining = self.last_refresh_at.lock().ok().and_then(|mut guard| {
+            if let Some(prev) = *guard {
+                let elapsed = now.duration_since(prev);
+                if let Some(wait) = REFRESH_MIN_INTERVAL.checked_sub(elapsed)
+                    && !wait.is_zero()
+                {
+                    return Some(wait);
+                }
             }
+            *guard = Some(now);
+            None
         });
-        if should_run {
-            self.refresh();
+
+        match remaining {
+            None => self.refresh(),
+            Some(wait) => {
+                // Guarantee a trailing-edge refresh so rapid event bursts never drop state updates.
+                if !self.trailing_refresh_scheduled.swap(true, Ordering::AcqRel) {
+                    let ctx = Arc::clone(self);
+                    self.rt.spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        ctx.trailing_refresh_scheduled
+                            .store(false, Ordering::Release);
+                        ctx.refresh();
+                    });
+                }
+            }
         }
     }
 
@@ -111,13 +138,14 @@ impl UiContext {
         let scan_flag = Arc::clone(&self.scan_owned_by_ui);
         let show_all = self.show_all_bt_devices.load(Ordering::Relaxed);
         let qr_cache = Arc::clone(&self.last_qr_uri);
+        let icon_cache = Arc::clone(&self.icon_cache);
         let weak = self.main_weak.clone();
         self.rt.spawn(async move {
             match send_ipc(&sock, IpcRequest::BtScan { enabled: true }).await {
                 Ok(_) => {
                     scan_flag.store(true, Ordering::Relaxed);
                     if let Ok(snap) = fetch_snapshot(&sock).await {
-                        apply_snapshot_on_ui(weak, snap, show_all, qr_cache);
+                        apply_snapshot_on_ui(weak, snap, show_all, qr_cache, icon_cache);
                     }
                 }
                 Err(err) => set_notice_on_ui(weak, err, true),
@@ -129,6 +157,7 @@ impl UiContext {
         let sock = self.socket_path.clone();
         let show_all = self.show_all_bt_devices.load(Ordering::Relaxed);
         let qr_cache = Arc::clone(&self.last_qr_uri);
+        let icon_cache = Arc::clone(&self.icon_cache);
         let weak = self.main_weak.clone();
         self.rt.spawn(async move {
             match send_ipc(&sock, req).await {
@@ -137,7 +166,7 @@ impl UiContext {
                         set_notice_on_ui(weak.clone(), summarize_ipc_response(&resp), false);
                     }
                     if let Ok(snap) = fetch_snapshot(&sock).await {
-                        apply_snapshot_on_ui(weak, snap, show_all, qr_cache);
+                        apply_snapshot_on_ui(weak, snap, show_all, qr_cache, icon_cache);
                     }
                 }
                 Err(err) => set_notice_on_ui(weak, err, true),
@@ -335,6 +364,7 @@ fn run_main_window(
     };
 
     let last_qr_uri = Arc::new(Mutex::new(String::new()));
+    let icon_cache = Arc::new(Mutex::new(SlintIconCache::default()));
     let should_auto_scan = initial_snapshot
         .as_ref()
         .is_some_and(|s| s.linked_phone.is_none() && s.bt_status.is_some());
@@ -342,7 +372,7 @@ fn run_main_window(
     main_win.set_embedded_daemon(embedded_daemon);
     main_win.set_local_socket_path(socket_path.display().to_string().into());
     if let Some(snap) = initial_snapshot {
-        apply_snapshot_direct(&main_win, &snap, false, &last_qr_uri);
+        apply_snapshot_direct(&main_win, &snap, false, &last_qr_uri, &icon_cache);
     }
     if let Some(err) = initial_error {
         main_win.set_notice_text(err.into());
@@ -355,7 +385,9 @@ fn run_main_window(
         show_all_bt_devices: Arc::new(AtomicBool::new(false)),
         scan_owned_by_ui,
         last_qr_uri,
+        icon_cache,
         last_refresh_at: Arc::new(Mutex::new(None)),
+        trailing_refresh_scheduled: Arc::new(AtomicBool::new(false)),
         events: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_EVENT_LOG))),
         main_weak: main_win.as_weak(),
     });
@@ -459,6 +491,7 @@ fn wire_link_phone_callback(win: &MainWindow, ctx: &Arc<UiContext>) {
         let sock = c.socket_path.clone();
         let show_all = c.show_all_bt_devices.load(Ordering::Relaxed);
         let qr_cache = Arc::clone(&c.last_qr_uri);
+        let icon_cache = Arc::clone(&c.icon_cache);
         let scan_flag = Arc::clone(&c.scan_owned_by_ui);
         let weak = c.main_weak.clone();
 
@@ -476,7 +509,7 @@ fn wire_link_phone_callback(win: &MainWindow, ctx: &Arc<UiContext>) {
                     set_linking_state_on_ui(weak.clone(), false, String::new());
                     set_notice_on_ui(weak.clone(), summarize_ipc_response(&resp), false);
                     if let Ok(snap) = fetch_snapshot(&sock).await {
-                        apply_snapshot_on_ui(weak.clone(), snap, show_all, qr_cache);
+                        apply_snapshot_on_ui(weak.clone(), snap, show_all, qr_cache, icon_cache);
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(w) = weak.upgrade() {
                                 w.set_active_tab(0);
@@ -520,6 +553,7 @@ fn wire_linked_phone_actions(win: &MainWindow, ctx: &Arc<UiContext>) {
         let sock = c.socket_path.clone();
         let show_all = c.show_all_bt_devices.load(Ordering::Relaxed);
         let qr_cache = Arc::clone(&c.last_qr_uri);
+        let icon_cache = Arc::clone(&c.icon_cache);
         let weak = c.main_weak.clone();
         let c_inner = Arc::clone(&c);
         c.rt.spawn(async move {
@@ -531,7 +565,7 @@ fn wire_linked_phone_actions(win: &MainWindow, ctx: &Arc<UiContext>) {
                         false,
                     );
                     if let Ok(snap) = fetch_snapshot(&sock).await {
-                        apply_snapshot_on_ui(weak, snap, show_all, qr_cache);
+                        apply_snapshot_on_ui(weak, snap, show_all, qr_cache, icon_cache);
                     }
                     c_inner.start_bt_discovery();
                 }
@@ -640,7 +674,7 @@ fn spawn_event_subscriber(ctx: Arc<UiContext>) {
                         }
                     });
 
-                    ctx.refresh_throttled();
+                    handle_live_event_side_effects(&ctx, &ev);
                 }
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -648,15 +682,73 @@ fn spawn_event_subscriber(ctx: Arc<UiContext>) {
     });
 }
 
+/// Reacts immediately to high-priority daemon events (pairing requests show in
+/// sub-millisecond time without waiting for throttle windows, and newly posted
+/// phone notifications trigger native Linux desktop popups).
+fn handle_live_event_side_effects(ctx: &Arc<UiContext>, ev: &LinkEvent) {
+    match ev {
+        LinkEvent::PairingRequested {
+            device_id,
+            name,
+            pairing_code,
+            incoming: true,
+        } => {
+            let weak = ctx.main_weak.clone();
+            let id_str = device_id.to_string();
+            let name_str = name.clone();
+            let code_str = pairing_code.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak.upgrade() {
+                    w.set_pending_pair_device_id(id_str.into());
+                    w.set_pending_pair_name(name_str.into());
+                    w.set_pending_pair_code(code_str.into());
+                }
+            });
+            ctx.refresh();
+        }
+        LinkEvent::FeatureEvent {
+            capability,
+            action,
+            body,
+            ..
+        } => {
+            if capability.as_str() == "rustlink.notifications"
+                && action == "posted"
+                && let Ok(notif) = serde_json::from_value::<PhoneNotification>(body.clone())
+            {
+                ctx.rt.spawn(async move {
+                    desktop_notify::show_desktop_notification(&notif).await;
+                });
+            }
+            ctx.refresh();
+        }
+        LinkEvent::PairingRequested { .. }
+        | LinkEvent::PairingCompleted { .. }
+        | LinkEvent::DeviceConnected { .. }
+        | LinkEvent::DeviceDisconnected { .. }
+        | LinkEvent::DeviceUnpaired { .. } => {
+            ctx.refresh();
+        }
+        LinkEvent::DeviceDiscovered { .. }
+        | LinkEvent::PingReceived { .. }
+        | LinkEvent::PongReceived { .. }
+        | LinkEvent::BluetoothDeviceUpdated { .. }
+        | LinkEvent::BluetoothDeviceRemoved { .. } => {
+            ctx.refresh_throttled();
+        }
+    }
+}
+
 fn apply_snapshot_on_ui(
     weak: Weak<MainWindow>,
     snap: DaemonSnapshot,
     show_all_bt_devices: bool,
     last_qr_uri: Arc<Mutex<String>>,
+    icon_cache: Arc<Mutex<SlintIconCache>>,
 ) {
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(win) = weak.upgrade() {
-            apply_snapshot_direct(&win, &snap, show_all_bt_devices, &last_qr_uri);
+            apply_snapshot_direct(&win, &snap, show_all_bt_devices, &last_qr_uri, &icon_cache);
         }
     });
 }
@@ -666,6 +758,7 @@ fn apply_snapshot_direct(
     snap: &DaemonSnapshot,
     show_all_bt_devices: bool,
     last_qr_uri: &Arc<Mutex<String>>,
+    icon_cache: &Arc<Mutex<SlintIconCache>>,
 ) {
     let st = &snap.status;
     win.set_daemon_online(true);
@@ -699,7 +792,7 @@ fn apply_snapshot_direct(
         snap.linked_phone.as_ref(),
         snap.peer_telemetry.as_ref(),
     );
-    apply_notifications(win, &snap.notifications);
+    apply_notifications(win, &snap.notifications, icon_cache);
     apply_pending_pairing(win, &snap.devices);
 }
 
@@ -886,26 +979,115 @@ fn apply_linked_phone(
     }
 }
 
-fn apply_notifications(win: &MainWindow, items: &[PeerNotification]) {
+fn apply_notifications(
+    win: &MainWindow,
+    items: &[PeerNotification],
+    icon_cache: &Arc<Mutex<SlintIconCache>>,
+) {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+
+    let mut cache_guard = icon_cache.lock().ok();
+    let mut call_previews: Vec<CallPreviewRow> = Vec::new();
+    let mut message_previews: Vec<MessagePreviewRow> = Vec::new();
 
     let rows: Vec<NotificationRow> = items
         .iter()
         .map(|entry| {
             let n = &entry.notification;
+            let time_text = format_relative_time(now_ms, n.timestamp_ms);
+            let decoded_icon = n.app_icon_png.as_deref().and_then(|b64| {
+                let key = if n.package_name.is_empty() {
+                    b64
+                } else {
+                    n.package_name.as_str()
+                };
+                cache_guard
+                    .as_mut()
+                    .and_then(|cache| cache.image_for(key, b64))
+            });
+
+            if call_previews.len() < 3 && is_call_package(&n.package_name) {
+                let lower = format!("{} {}", n.title, n.body).to_lowercase();
+                let missed = lower.contains("missed");
+                call_previews.push(CallPreviewRow {
+                    name: if n.title.is_empty() {
+                        n.app_name.as_str().into()
+                    } else {
+                        n.title.as_str().into()
+                    },
+                    detail: if n.is_locked {
+                        "Content hidden".into()
+                    } else {
+                        n.body.as_str().into()
+                    },
+                    time_text: time_text.as_str().into(),
+                    missed,
+                });
+            }
+
+            if message_previews.len() < 3 && is_messaging_package(&n.package_name) {
+                message_previews.push(MessagePreviewRow {
+                    sender: if n.title.is_empty() || n.is_locked {
+                        n.app_name.as_str().into()
+                    } else {
+                        n.title.as_str().into()
+                    },
+                    snippet: if n.is_locked {
+                        "Content hidden".into()
+                    } else {
+                        n.body.as_str().into()
+                    },
+                    time_text: time_text.as_str().into(),
+                });
+            }
+
             NotificationRow {
                 id: n.id.as_str().into(),
                 source: n.app_name.as_str().into(),
                 title: n.title.as_str().into(),
                 body: n.body.as_str().into(),
-                time_text: format_relative_time(now_ms, n.timestamp_ms).into(),
+                time_text: time_text.into(),
                 dismissable: n.dismissable,
+                has_icon: decoded_icon.is_some(),
+                icon: decoded_icon.unwrap_or_else(Image::default),
+                is_locked: n.is_locked,
             }
         })
         .collect();
+
     win.set_notifications(ModelRc::new(VecModel::from(rows)));
+    win.set_call_previews(ModelRc::new(VecModel::from(call_previews)));
+    win.set_message_previews(ModelRc::new(VecModel::from(message_previews)));
+}
+
+fn is_call_package(pkg: &str) -> bool {
+    matches!(
+        pkg,
+        "com.google.android.dialer"
+            | "com.android.dialer"
+            | "com.android.incallui"
+            | "com.android.phone"
+            | "com.android.contacts"
+            | "com.miui.phone"
+            | "com.samsung.android.dialer"
+    )
+}
+
+fn is_messaging_package(pkg: &str) -> bool {
+    matches!(
+        pkg,
+        "com.google.android.apps.messaging"
+            | "com.android.mms"
+            | "com.samsung.android.messaging"
+            | "com.whatsapp"
+            | "org.telegram.messenger"
+            | "org.thoughtcrime.securesms"
+            | "com.viber.voip"
+            | "com.facebook.orca"
+            | "com.discord"
+    )
 }
 
 fn apply_pending_pairing(win: &MainWindow, devices: &[DeviceRecord]) {
@@ -951,6 +1133,15 @@ fn apply_linked_media(win: &MainWindow, media: Option<&rustlink_bluetooth::BtMed
     if let Some(m) = media {
         let status = m.status.as_deref().unwrap_or("stopped");
         let title = clean_media_field(m.title.as_deref());
+        let is_active_playback = status == "playing" || status == "paused";
+        if !is_active_playback && title.is_empty() {
+            win.set_linked_has_media(false);
+            win.set_linked_media_status("idle".into());
+            win.set_linked_media_title(String::new().into());
+            win.set_linked_media_artist(String::new().into());
+            win.set_linked_media_album(String::new().into());
+            return;
+        }
         let display_title = if title.is_empty() && status == "playing" {
             "Phone Media"
         } else {

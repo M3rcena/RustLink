@@ -74,6 +74,8 @@ data class PhoneNotification(
     val body: String = "",
     @SerialName("timestamp_ms") val timestampMs: Long = System.currentTimeMillis(),
     val dismissable: Boolean = true,
+    @SerialName("app_icon_png") val appIconPng: String? = null,
+    @SerialName("is_locked") val isLocked: Boolean = false,
 )
 
 @Serializable

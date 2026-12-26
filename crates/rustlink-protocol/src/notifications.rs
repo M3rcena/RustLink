@@ -8,6 +8,8 @@ pub const MAX_NOTIFICATION_APP_LEN: usize = 96;
 pub const MAX_NOTIFICATION_TITLE_LEN: usize = 200;
 /// Maximum UTF-8 byte length for a notification body.
 pub const MAX_NOTIFICATION_BODY_LEN: usize = 1024;
+/// Maximum base64 byte length accepted for a compact app icon PNG (~24 KiB decoded).
+pub const MAX_NOTIFICATION_ICON_B64_LEN: usize = 32_768;
 /// Maximum number of active notifications retained per peer.
 pub const MAX_ACTIVE_NOTIFICATIONS: usize = 100;
 
@@ -25,6 +27,12 @@ pub struct PhoneNotification {
     pub timestamp_ms: u64,
     #[serde(default = "default_true")]
     pub dismissable: bool,
+    /// Optional base64-encoded PNG of the originating Android app icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_icon_png: Option<String>,
+    /// True when the phone hid the notification contents (e.g. App Lock or private visibility).
+    #[serde(default)]
+    pub is_locked: bool,
 }
 
 const fn default_true() -> bool {
@@ -49,8 +57,28 @@ impl PhoneNotification {
         }
         self.title = clean_bounded(&self.title, MAX_NOTIFICATION_TITLE_LEN, false);
         self.body = clean_bounded(&self.body, MAX_NOTIFICATION_BODY_LEN, true);
+        if self.is_locked {
+            if self.title.is_empty() {
+                self.title.clone_from(&self.app_name);
+            }
+            if self.body.is_empty() {
+                "Content hidden".clone_into(&mut self.body);
+            }
+        }
+        self.app_icon_png = self.app_icon_png.as_deref().and_then(sanitize_base64_icon);
         Some(self)
     }
+}
+
+fn sanitize_base64_icon(raw: &str) -> Option<String> {
+    let compact: String = raw.chars().filter(|ch| !ch.is_ascii_whitespace()).collect();
+    if compact.is_empty() || compact.len() > MAX_NOTIFICATION_ICON_B64_LEN {
+        return None;
+    }
+    let valid_chars = compact
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_'));
+    valid_chars.then_some(compact)
 }
 
 fn clean_bounded(raw: &str, max_bytes: usize, allow_newlines: bool) -> String {
@@ -82,6 +110,8 @@ mod tests {
             body: String::new(),
             timestamp_ms: 0,
             dismissable: true,
+            app_icon_png: None,
+            is_locked: false,
         };
         assert!(empty.sanitized().is_none());
 
@@ -93,6 +123,8 @@ mod tests {
             body: "Line 1\nLine 2".to_owned(),
             timestamp_ms: 1234,
             dismissable: true,
+            app_icon_png: Some("iVBORw0KGgo=\n".to_owned()),
+            is_locked: false,
         };
         let clean = valid.sanitized();
         assert!(clean.is_some());
@@ -100,6 +132,28 @@ mod tests {
             assert_eq!(n.id, "notif-1");
             assert_eq!(n.title, "Alex");
             assert_eq!(n.body, "Line 1\nLine 2");
+            assert_eq!(n.app_icon_png.as_deref(), Some("iVBORw0KGgo="));
+            assert!(!n.is_locked);
+        }
+
+        let locked = PhoneNotification {
+            id: "notif-locked".to_owned(),
+            package_name: "com.bank.app".to_owned(),
+            app_name: "Bank App".to_owned(),
+            title: String::new(),
+            body: String::new(),
+            timestamp_ms: 5678,
+            dismissable: true,
+            app_icon_png: Some("not valid $$$".to_owned()),
+            is_locked: true,
+        };
+        let clean_locked = locked.sanitized();
+        assert!(clean_locked.is_some());
+        if let Some(n) = clean_locked {
+            assert_eq!(n.title, "Bank App");
+            assert_eq!(n.body, "Content hidden");
+            assert!(n.is_locked);
+            assert!(n.app_icon_png.is_none());
         }
     }
 }

@@ -42,16 +42,20 @@ name = "rustlink-ui"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 clap.workspace = true
+png.workspace = true
 qrcode.workspace = true
 rustlink-bluetooth.workspace = true
 rustlink-core.workspace = true
 rustlink-ipc.workspace = true
 rustlink-protocol.workspace = true
 rustlinkd.workspace = true
+serde_json.workspace = true
 slint.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 tracing-subscriber.workspace = true
+zbus.workspace = true
 
 [build-dependencies]
 slint-build.workspace = true
