@@ -139,7 +139,7 @@ class RustLinkService : Service() {
         sessionJob = scope.launch {
             RustLinkState.update {
                 it.copy(
-                    savedPc = pc,
+                    savedPc = if (requestPair) it.savedPc else pc,
                     status = ConnectionStatus.Connecting(pc.hostName),
                 )
             }
@@ -172,13 +172,11 @@ class RustLinkService : Service() {
                     hostDeviceId = remoteInfo.id.ifBlank { pc.hostDeviceId },
                     pinnedFingerprintHex = session.peerFingerprintHex,
                 )
-                SavedPcStore.save(applicationContext, updatedPc)
 
                 if (requestPair) {
                     session.sendPairRequest()
                     RustLinkState.update {
                         it.copy(
-                            savedPc = updatedPc,
                             status = ConnectionStatus.AwaitingPairing(
                                 hostName = updatedPc.hostName,
                                 sasCode = session.sasPairingCode,
@@ -220,6 +218,7 @@ class RustLinkService : Service() {
     }
 
     private fun markSessionActive(session: RustLinkSession, pc: SavedPc) {
+        SavedPcStore.save(applicationContext, pc)
         RustLinkState.update {
             it.copy(
                 savedPc = pc,
@@ -443,6 +442,19 @@ class RustLinkService : Service() {
                 putExtra(EXTRA_SERVICE_UUID, qr.serviceUuid)
                 putExtra(EXTRA_HOST_ID, qr.hostDeviceId)
                 putExtra(EXTRA_FINGERPRINT, qr.expectedFingerprintHex)
+                putExtra(EXTRA_REQUEST_PAIR, true)
+            }
+            context.startForegroundService(intent)
+        }
+
+        fun connectDirectBluetooth(context: Context, btAddress: String, hostName: String) {
+            val intent = Intent(context, RustLinkService::class.java).apply {
+                action = ACTION_CONNECT
+                putExtra(EXTRA_BT_ADDRESS, btAddress)
+                putExtra(EXTRA_HOST_NAME, hostName)
+                putExtra(EXTRA_SERVICE_UUID, io.rustlink.android.protocol.RUSTLINK_BT_SERVICE_UUID)
+                putExtra(EXTRA_HOST_ID, "")
+                putExtra(EXTRA_FINGERPRINT, "")
                 putExtra(EXTRA_REQUEST_PAIR, true)
             }
             context.startForegroundService(intent)

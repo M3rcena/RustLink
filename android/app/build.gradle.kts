@@ -92,10 +92,10 @@ dependencies {
     implementation(libs.bcpkix)
     implementation(libs.bctls)
 
-    // QR Code Scanner (CameraX + ML Kit)
+    // QR Code Scanner (CameraX + pure-Java ZXing Core — zero Play Services/R8 reflection)
     implementation(libs.camerax.core)
     implementation(libs.camerax.camera2)
     implementation(libs.camerax.lifecycle)
     implementation(libs.camerax.view)
-    implementation(libs.mlkit.barcode)
+    implementation(libs.zxing.core)
 }

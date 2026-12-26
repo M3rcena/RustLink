@@ -77,15 +77,13 @@ component CircleIconButton {
         background: !root.enabled
             ? (Theme.is_dark ? #ffffff0a : #e2e8f0)
             : (root.primary
-                ? (t.has-hover ? Theme.btn_bg_hover : Theme.btn_bg)
+                ? (t.has-hover ? Theme.btn_bg_hover : Theme.accent)
                 : (t.has-hover ? Theme.bg_card_hover : Theme.bg_card_secondary));
-        border-width: 1px;
+        border-width: root.primary ? 0px : 1px;
         border-color: !root.enabled
             ? transparent
-            : (root.primary
-                ? Theme.btn_top_light_border
-                : (t.has-hover ? Theme.border_hover : Theme.border_subtle));
-        drop-shadow-blur: root.primary && root.enabled ? 16px : 0px;
+            : (t.has-hover ? Theme.border_hover : Theme.border_subtle);
+        drop-shadow-blur: root.primary && root.enabled ? 14px : 0px;
         drop-shadow-color: root.primary && root.enabled ? Theme.accent_glow : transparent;
         animate background, border-color { duration: 140ms; }
 
@@ -355,14 +353,6 @@ export component HomeView {
                 drop-shadow-offset-y: 6px;
                 clip: true;
 
-                Rectangle {
-                    x: 0px;
-                    y: 0px;
-                    width: parent.width;
-                    height: 2px;
-                    background: Theme.logo_gradient;
-                }
-
                 HorizontalLayout {
                     padding: 24px;
                     spacing: 26px;
@@ -465,14 +455,6 @@ export component HomeView {
                 drop-shadow-offset-y: 6px;
                 clip: true;
 
-                Rectangle {
-                    x: 0px;
-                    y: 0px;
-                    width: parent.width;
-                    height: 2px;
-                    background: Theme.logo_gradient;
-                }
-
                 VerticalLayout {
                     padding: 24px;
                     spacing: 16px;
@@ -541,13 +523,11 @@ export component HomeView {
                                     height: 72px;
                                     border-radius: 16px;
                                     background: root.media_status == "playing"
-                                        ? Theme.logo_gradient
+                                        ? Theme.accent
                                         : Theme.bg_card_secondary;
-                                    border-width: 1px;
-                                    border-color: root.media_status == "playing"
-                                        ? Theme.btn_top_light_border
-                                        : Theme.border_subtle;
-                                    drop-shadow-blur: root.media_status == "playing" ? 18px : 0px;
+                                    border-width: root.media_status == "playing" ? 0px : 1px;
+                                    border-color: Theme.border_subtle;
+                                    drop-shadow-blur: root.media_status == "playing" ? 16px : 0px;
                                     drop-shadow-color: root.media_status == "playing" ? Theme.accent_glow : transparent;
 
                                     HorizontalLayout {

@@ -7,6 +7,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+data class BondedBtDevice(
+    val name: String,
+    val address: String,
+)
+
 sealed class ConnectionStatus {
     data object Disconnected : ConnectionStatus()
     data class Connecting(val hostName: String) : ConnectionStatus()
@@ -17,6 +22,7 @@ sealed class ConnectionStatus {
 
 data class AppUiState(
     val savedPc: SavedPc? = null,
+    val bondedDevices: List<BondedBtDevice> = emptyList(),
     val status: ConnectionStatus = ConnectionStatus.Disconnected,
     val hostTelemetry: DeviceTelemetry? = null,
     val phoneTelemetry: DeviceTelemetry = DeviceTelemetry(),

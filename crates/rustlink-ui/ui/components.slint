@@ -39,9 +39,7 @@ export component BrandMark {
         width: root.size;
         height: root.size;
         border-radius: root.size * 0.26;
-        background: Theme.logo_gradient;
-        border-width: 1px;
-        border-color: Theme.btn_top_light_border;
+        background: Theme.accent;
         drop-shadow-blur: root.size * 0.28;
         drop-shadow-color: Theme.accent_glow;
         drop-shadow-offset-y: root.size * 0.06;
@@ -134,16 +132,14 @@ export component PrimaryGradientButton {
     height: root.btn_height;
 
     Rectangle {
-        border-radius: 14px;
+        border-radius: 12px;
         background: !root.enabled
             ? (Theme.is_dark ? #ffffff12 : #cbd5e1)
-            : (touch.has-hover ? Theme.btn_bg_hover : Theme.btn_bg);
-        border-width: 1px;
-        border-color: root.enabled ? Theme.btn_top_light_border : #ffffff18;
-        drop-shadow-blur: touch.has-hover && root.enabled ? 20px : 12px;
+            : (touch.has-hover ? Theme.btn_bg_hover : Theme.accent);
+        drop-shadow-blur: touch.has-hover && root.enabled ? 16px : 0px;
         drop-shadow-color: root.enabled ? Theme.accent_glow : transparent;
-        drop-shadow-offset-y: 4px;
-        animate background { duration: 150ms; }
+        drop-shadow-offset-y: 3px;
+        animate background { duration: 140ms; }
 
         touch := TouchArea {
             enabled: root.enabled;

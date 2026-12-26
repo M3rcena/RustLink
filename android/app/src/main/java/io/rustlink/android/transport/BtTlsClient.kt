@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothSocket
 import io.rustlink.android.crypto.DeviceIdentity
 import org.bouncycastle.tls.AlertDescription
 import org.bouncycastle.tls.Certificate
+import org.bouncycastle.tls.CertificateEntry
 import org.bouncycastle.tls.CertificateRequest
 import org.bouncycastle.tls.DefaultTlsClient
 import org.bouncycastle.tls.ProtocolVersion
@@ -15,6 +16,7 @@ import org.bouncycastle.tls.TlsClientProtocol
 import org.bouncycastle.tls.TlsCredentials
 import org.bouncycastle.tls.TlsFatalAlert
 import org.bouncycastle.tls.TlsServerCertificate
+import org.bouncycastle.tls.TlsUtils
 import org.bouncycastle.tls.crypto.TlsCryptoParameters
 import org.bouncycastle.tls.crypto.impl.bc.BcDefaultTlsCredentialedSigner
 import org.bouncycastle.tls.crypto.impl.bc.BcTlsCrypto
@@ -46,6 +48,9 @@ class BtTlsConnection(
 }
 
 object BtTlsClient {
+    // Matches RUSTLINK_RFCOMM_CHANNEL in crates/rustlink-bluetooth/src/rfcomm.rs.
+    private const val FALLBACK_RFCOMM_CHANNEL = 22
+
     /**
      * Connects to the Linux host's Bluetooth RFCOMM service and performs a
      * mutual TLS 1.3 handshake using Ed25519 client and server certificates.
@@ -63,12 +68,8 @@ object BtTlsClient {
         identity: DeviceIdentity,
         expectedFingerprintHex: String?,
     ): BtTlsConnection {
-        val device = adapter.getRemoteDevice(btAddress)
         val uuid = UUID.fromString(serviceUuid)
-        val btSocket = device.createRfcommSocketToServiceRecord(uuid)
-
-        runCatching { adapter.cancelDiscovery() }
-        btSocket.connect()
+        val btSocket = openRfcommSocket(adapter, btAddress, uuid)
 
         return try {
             val crypto = BcTlsCrypto(SecureRandom())
@@ -94,7 +95,13 @@ object BtTlsClient {
                     }
 
                     override fun getClientCredentials(certificateRequest: CertificateRequest): TlsCredentials {
-                        val certChain = Certificate(arrayOf(crypto.createCertificate(identity.certDer)))
+                        // TLS 1.3 requires echoing the server's certificate_request_context
+                        // alongside CertificateEntry[] rather than the TLS 1.2 Certificate(TlsCertificate[]) form.
+                        val reqContext = certificateRequest.certificateRequestContext ?: TlsUtils.EMPTY_BYTES
+                        val certChain = Certificate(
+                            reqContext,
+                            arrayOf(CertificateEntry(crypto.createCertificate(identity.certDer), null)),
+                        )
                         return BcDefaultTlsCredentialedSigner(
                             TlsCryptoParameters(context),
                             crypto,
@@ -117,5 +124,54 @@ object BtTlsClient {
             if (err is IOException) throw err
             throw IOException("TLS 1.3 handshake over Bluetooth failed: ${err.message}", err)
         }
+    }
+
+    /**
+     * Opens a Bluetooth RFCOMM channel to `rustlinkd`.
+     *
+     * Prefers an insecure RFCOMM socket matching BlueZ's `RequireAuthentication=false`
+     * profile (all data is authenticated and encrypted by mutual TLS 1.3 inside the
+     * stream), then falls back to secure SDP and finally direct RFCOMM channel 22 in
+     * case Android's cached SDP table for the PC has not refreshed yet.
+     */
+    @SuppressLint("MissingPermission")
+    @Throws(IOException::class)
+    private fun openRfcommSocket(
+        adapter: BluetoothAdapter,
+        btAddress: String,
+        uuid: UUID,
+    ): BluetoothSocket {
+        val device = adapter.getRemoteDevice(btAddress)
+        runCatching { adapter.cancelDiscovery() }
+
+        val attempts: List<() -> BluetoothSocket> = listOf(
+            { device.createInsecureRfcommSocketToServiceRecord(uuid) },
+            { device.createRfcommSocketToServiceRecord(uuid) },
+            {
+                val method = device.javaClass.getMethod(
+                    "createInsecureRfcommSocket",
+                    Int::class.javaPrimitiveType,
+                )
+                method.invoke(device, FALLBACK_RFCOMM_CHANNEL) as BluetoothSocket
+            },
+        )
+
+        var lastError: IOException? = null
+        for (factory in attempts) {
+            var socket: BluetoothSocket? = null
+            try {
+                socket = factory()
+                socket.connect()
+                return socket
+            } catch (err: Exception) {
+                runCatching { socket?.close() }
+                lastError = (err as? IOException)
+                    ?: IOException(err.message ?: "Bluetooth RFCOMM connect failed", err)
+            }
+        }
+
+        throw lastError ?: IOException(
+            "Could not reach RustLink on PC over Bluetooth. Make sure RustLink is running on your PC.",
+        )
     }
 }

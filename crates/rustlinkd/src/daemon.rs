@@ -72,6 +72,7 @@ struct ActiveSession {
     tx: mpsc::Sender<PacketPayload>,
     peer_info: DeviceInfo,
     peer_fingerprint: CertFingerprint,
+    bt_address: Option<BtAddress>,
     trusted: Arc<AtomicBool>,
     pending_pings: PendingPingMap,
 }
@@ -240,6 +241,10 @@ impl DaemonState {
         mut session: PeerSession,
     ) -> Result<Arc<ActiveSession>, String> {
         let peer_addr = session.peer_addr();
+        let bt_address = match session.peer_endpoint() {
+            PeerEndpoint::Bluetooth(raw) => BtAddress::from_str(raw).ok(),
+            PeerEndpoint::Tcp(_) => None,
+        };
         let transport_label = session.peer_endpoint().to_string();
         let peer_fp = session.peer_fingerprint();
         let (peer_info, trusted) = self.exchange_hello(&mut session).await?;
@@ -251,6 +256,7 @@ impl DaemonState {
             tx,
             peer_info: peer_info.clone(),
             peer_fingerprint: peer_fp,
+            bt_address,
             trusted: Arc::new(AtomicBool::new(trusted)),
             pending_pings: Arc::new(Mutex::new(HashMap::new())),
         });
@@ -1004,6 +1010,28 @@ impl DaemonState {
             accepted: true,
         });
         push_initial_telemetry(&session);
+
+        // If the phone paired over Bluetooth RFCOMM and no linked phone is
+        // recorded yet, automatically promote it so desktop transitions straight
+        // into the Home dashboard.
+        if self.linked_phone.get().is_none()
+            && let Some(bt_addr) = &session.bt_address
+        {
+            let linked_at_secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let record = StoredLinkedPhone {
+                address: bt_addr.clone(),
+                name: session.peer_info.name.clone(),
+                linked_at_secs,
+            };
+            if let Err(err) = self.linked_phone.set(record) {
+                tracing::warn!(%err, "failed to persist auto-linked Bluetooth phone");
+            }
+            if let Some(bt) = &self.bluetooth {
+                let _ = bt.set_discovery(false).await;
+            }
+        }
 
         IpcResponse::Ok {
             message: format!("paired with {} ({device_id})", session.peer_info.name),

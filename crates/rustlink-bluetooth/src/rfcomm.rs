@@ -14,6 +14,38 @@ use crate::types::{BtAddress, RUSTLINK_BT_PROFILE_PATH, RUSTLINK_BT_SERVICE_UUID
 const BLUEZ_SERVICE: &str = "org.bluez";
 const PROFILE_MANAGER_PATH: &str = "/org/bluez";
 const PROFILE_MANAGER_IFACE: &str = "org.bluez.ProfileManager1";
+const RUSTLINK_RFCOMM_CHANNEL: u16 = 22;
+
+/// SDP XML record published by BlueZ so Android's `createRfcommSocketToServiceRecord`
+/// discovers RustLink's custom 128-bit UUID and connects on RFCOMM channel 22.
+const RUSTLINK_SDP_RECORD: &str = r#"<?xml version="1.0" encoding="UTF-8" ?>
+<record>
+  <attribute id="0x0001">
+    <sequence>
+      <uuid value="e84a3b10-7c4d-4f2a-9a1e-526c696e6b01"/>
+      <uuid value="0x1101"/>
+    </sequence>
+  </attribute>
+  <attribute id="0x0004">
+    <sequence>
+      <sequence>
+        <uuid value="0x0100"/>
+      </sequence>
+      <sequence>
+        <uuid value="0x0003"/>
+        <uint8 value="22"/>
+      </sequence>
+    </sequence>
+  </attribute>
+  <attribute id="0x0005">
+    <sequence>
+      <uuid value="0x1002"/>
+    </sequence>
+  </attribute>
+  <attribute id="0x0100">
+    <text value="RustLink"/>
+  </attribute>
+</record>"#;
 
 /// Async byte stream wrapping a BlueZ-delivered RFCOMM socket file descriptor.
 ///
@@ -154,7 +186,15 @@ impl RfcommProfileServer {
         let mut opts: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
         opts.insert("Name", zbus::zvariant::Value::from("RustLink"));
         opts.insert("Role", zbus::zvariant::Value::from("server"));
-        opts.insert("RequireAuthentication", zbus::zvariant::Value::from(true));
+        opts.insert(
+            "Channel",
+            zbus::zvariant::Value::from(RUSTLINK_RFCOMM_CHANNEL),
+        );
+        opts.insert(
+            "ServiceRecord",
+            zbus::zvariant::Value::from(RUSTLINK_SDP_RECORD),
+        );
+        opts.insert("RequireAuthentication", zbus::zvariant::Value::from(false));
         opts.insert("RequireAuthorization", zbus::zvariant::Value::from(false));
         opts.insert("AutoConnect", zbus::zvariant::Value::from(false));
 

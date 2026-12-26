@@ -1,0 +1,196 @@
+import { Theme } from "./theme.slint";
+import { SvgIcon } from "./components.slint";
+
+component TransportButton {
+    in property <string> icon_commands: "";
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    in property <length> btn_size: 46px;
+    callback clicked();
+
+    width: root.btn_size;
+    height: root.btn_size;
+
+    Rectangle {
+        border-radius: root.btn_size / 2;
+        background: !root.enabled
+            ? (Theme.is_dark ? #ffffff0a : #e2e8f0)
+            : (root.primary
+                ? (t.has-hover ? Theme.btn_bg_hover : Theme.accent)
+                : (t.has-hover ? Theme.bg_card_hover : Theme.bg_card_secondary));
+        border-width: root.primary ? 0px : 1px;
+        border-color: !root.enabled
+            ? transparent
+            : (t.has-hover ? Theme.border_hover : Theme.border_subtle);
+        drop-shadow-blur: root.primary && root.enabled ? 16px : 0px;
+        drop-shadow-color: root.primary && root.enabled ? Theme.accent_glow : transparent;
+        animate background, border-color { duration: 140ms; }
+
+        t := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => { root.clicked(); }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                alignment: center;
+                SvgIcon {
+                    commands: root.icon_commands;
+                    stroke_color: !root.enabled
+                        ? Theme.text_muted
+                        : (root.primary ? #ffffff : Theme.text_primary);
+                    size: root.primary ? 22px : 18px;
+                }
+            }
+        }
+    }
+}
+
+/// Dedicated full-tab Bluetooth AVRCP media player view.
+export component MediaView {
+    in property <string> phone_name: "My Phone";
+    in property <bool> phone_connected: false;
+    in property <bool> has_media: false;
+    in property <string> media_status: "idle";
+    in property <string> media_title: "";
+    in property <string> media_artist: "";
+    in property <string> media_album: "";
+
+    callback media_command(string);
+
+    VerticalLayout {
+        spacing: 22px;
+        alignment: start;
+
+        Text {
+            text: "Media Player";
+            color: Theme.text_primary;
+            font-size: 26px;
+            font-weight: 800;
+        }
+
+        Rectangle {
+            border-radius: 22px;
+            background: Theme.bg_card;
+            border-width: 1px;
+            border-color: Theme.border_subtle;
+            drop-shadow-blur: 20px;
+            drop-shadow-color: Theme.card_shadow_color;
+            clip: true;
+
+            HorizontalLayout {
+                padding: 32px;
+                spacing: 32px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 26px;
+                    horizontal-stretch: 1;
+
+                    // Large artwork emblem
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 140px;
+                            height: 140px;
+                            border-radius: 24px;
+                            background: root.media_status == "playing"
+                                ? Theme.accent
+                                : Theme.bg_card_secondary;
+                            border-width: root.media_status == "playing" ? 0px : 1px;
+                            border-color: Theme.border_subtle;
+                            drop-shadow-blur: root.media_status == "playing" ? 24px : 0px;
+                            drop-shadow-color: root.media_status == "playing" ? Theme.accent_glow : transparent;
+
+                            HorizontalLayout {
+                                alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
+                                    SvgIcon {
+                                        commands: "M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z";
+                                        stroke_color: root.media_status == "playing" ? #ffffff : Theme.text_muted;
+                                        size: 52px;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Track metadata + transport controls
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 18px;
+
+                        VerticalLayout {
+                            spacing: 6px;
+
+                            Text {
+                                text: root.has_media && root.media_title != ""
+                                    ? root.media_title
+                                    : "Nothing playing";
+                                color: Theme.text_primary;
+                                font-size: 26px;
+                                font-weight: 800;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: root.has_media
+                                    ? (root.media_artist != ""
+                                        ? (root.media_artist + (root.media_album != "" ? ("  ·  " + root.media_album) : ""))
+                                        : ("Audio on " + root.phone_name))
+                                    : ("Play music or video on " + root.phone_name + " to control playback here.");
+                                color: Theme.text_secondary;
+                                font-size: 14px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 14px;
+                            alignment: start;
+
+                            VerticalLayout {
+                                alignment: center;
+                                TransportButton {
+                                    btn_size: 46px;
+                                    enabled: root.phone_connected && root.has_media;
+                                    icon_commands: "M19 20L9 12l10-8v16zM5 19V5";
+                                    clicked => { root.media_command("previous"); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                TransportButton {
+                                    btn_size: 56px;
+                                    primary: true;
+                                    enabled: root.phone_connected && root.has_media;
+                                    icon_commands: root.media_status == "playing"
+                                        ? "M10 4H6v16h4V4zm8 0h-4v16h4V4z"
+                                        : "M8 5v14l11-7z";
+                                    clicked => {
+                                        root.media_command(root.media_status == "playing" ? "pause" : "play");
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                TransportButton {
+                                    btn_size: 46px;
+                                    enabled: root.phone_connected && root.has_media;
+                                    icon_commands: "M5 4l10 8-10 8V4zM19 5v14";
+                                    clicked => { root.media_command("next"); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -13,11 +13,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,181 +36,390 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.rustlink.android.protocol.DeviceTelemetry
 import io.rustlink.android.service.AppUiState
+import io.rustlink.android.service.BondedBtDevice
 import io.rustlink.android.service.ConnectionStatus
 
 @Composable
 fun HomeScreen(
     state: AppUiState,
     onScanQr: () -> Unit,
+    onLinkBluetoothDevice: (BondedBtDevice) -> Unit,
+    onRefreshBondedDevices: () -> Unit,
     onReconnect: () -> Unit,
     onDisconnect: () -> Unit,
+    onSwitchPc: () -> Unit,
     onRefreshHost: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
+) {
+    if (state.savedPc == null) {
+        LinkingScreen(
+            state = state,
+            onScanQr = onScanQr,
+            onLinkBluetoothDevice = onLinkBluetoothDevice,
+            onRefreshBondedDevices = onRefreshBondedDevices,
+        )
+    } else {
+        LinkedDashboardScreen(
+            state = state,
+            onReconnect = onReconnect,
+            onDisconnect = onDisconnect,
+            onSwitchPc = onSwitchPc,
+            onRefreshHost = onRefreshHost,
+            onOpenNotificationSettings = onOpenNotificationSettings,
+        )
+    }
+}
+
+/**
+ * Full-height linking screen: centered logo & title lowered slightly toward center,
+ * QR Code card, and a Bluetooth Devices card stretching cleanly down right above
+ * Android's bottom navigation bar with internal scrolling for >3 devices.
+ */
+@Composable
+private fun LinkingScreen(
+    state: AppUiState,
+    onScanQr: () -> Unit,
+    onLinkBluetoothDevice: (BondedBtDevice) -> Unit,
+    onRefreshBondedDevices: () -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(RustLinkColors.BgApp)
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .systemBarsPadding()
+            .padding(start = 20.dp, end = 20.dp, top = 48.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // Brand Header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+        // Centered Brand Logo + Name + Title positioned comfortably toward center
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            BrandLogoMark(size = 62.dp)
+
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "RUST ",
                     color = RustLinkColors.TextPrimary,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Black,
-                    letterSpacing = 1.5.sp,
+                    letterSpacing = 1.8.sp,
                 )
                 Text(
                     text = "LINK",
-                    color = RustLinkColors.AccentCyan,
+                    color = RustLinkColors.Accent,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Black,
-                    letterSpacing = 1.5.sp,
+                    letterSpacing = 1.8.sp,
                 )
             }
 
-            OutlinedButton(
-                onClick = onScanQr,
-                shape = RoundedCornerShape(12.dp),
+            Spacer(modifier = Modifier.height(2.dp))
+
+            Text(
+                text = "Link your PC",
+                color = RustLinkColors.TextPrimary,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.ExtraBold,
+            )
+        }
+
+        // Pairing status / errors
+        PairingBannerIfNeeded(state.status)
+
+        // OPTION 1: SCAN QR CODE
+        SurfaceCard {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("Scan QR", color = RustLinkColors.TextPrimary, fontSize = 13.sp)
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(RustLinkColors.Accent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCodeScanner,
+                        contentDescription = "Scan QR Code",
+                        tint = RustLinkColors.Accent,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Scan QR Code",
+                        color = RustLinkColors.TextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Point at RustLink on your PC",
+                        color = RustLinkColors.TextSecondary,
+                        fontSize = 12.5.sp,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Button(
+                onClick = onScanQr,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = RustLinkColors.Accent,
+                    contentColor = Color.White,
+                ),
+            ) {
+                Text("Scan QR Code", fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
             }
         }
 
-        // Pairing Verification Card (shown while waiting for 1-click accept on Linux)
-        val status = state.status
-        if (status is ConnectionStatus.AwaitingPairing) {
-            SurfaceCard(accentTop = true) {
+        // OPTION 2: BLUETOOTH DEVICES (fills down to right above phone nav bar, scrolls internally)
+        SurfaceCard(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(RustLinkColors.Accent.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bluetooth,
+                            contentDescription = "Bluetooth Devices",
+                            tint = RustLinkColors.Accent,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+
+                    Column {
+                        Text(
+                            text = "Bluetooth Devices",
+                            color = RustLinkColors.TextPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Pick a paired Linux PC",
+                            color = RustLinkColors.TextSecondary,
+                            fontSize = 12.5.sp,
+                        )
+                    }
+                }
+
+                IconButton(onClick = onRefreshBondedDevices) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh Bluetooth devices",
+                        tint = RustLinkColors.TextSecondary,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            if (state.bondedDevices.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "No paired Bluetooth devices found.\nPair your PC in Bluetooth settings or scan the QR code above.",
+                        color = RustLinkColors.TextMuted,
+                        fontSize = 12.5.sp,
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(state.bondedDevices, key = { it.address }) { device ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(RustLinkColors.BgCardSecondary)
+                                .border(1.dp, RustLinkColors.BorderSubtle, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = device.name,
+                                    color = RustLinkColors.TextPrimary,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = device.address,
+                                    color = RustLinkColors.TextMuted,
+                                    fontSize = 11.5.sp,
+                                )
+                            }
+
+                            Button(
+                                onClick = { onLinkBluetoothDevice(device) },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = RustLinkColors.Accent,
+                                    contentColor = Color.White,
+                                ),
+                            ) {
+                                Text("Link", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LinkedDashboardScreen(
+    state: AppUiState,
+    onReconnect: () -> Unit,
+    onDisconnect: () -> Unit,
+    onSwitchPc: () -> Unit,
+    onRefreshHost: () -> Unit,
+    onOpenNotificationSettings: () -> Unit,
+) {
+    val pc = state.savedPc ?: return
+    val status = state.status
+    val isConnected = status is ConnectionStatus.Connected
+    val host = state.hostTelemetry
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(RustLinkColors.BgApp)
+            .systemBarsPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        // Centered compact brand header
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BrandLogoMark(size = 34.dp)
+            Spacer(modifier = Modifier.size(10.dp))
+            Text(
+                text = "RUST ",
+                color = RustLinkColors.TextPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 1.6.sp,
+            )
+            Text(
+                text = "LINK",
+                color = RustLinkColors.Accent,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 1.6.sp,
+            )
+        }
+
+        PairingBannerIfNeeded(status)
+
+        SurfaceCard {
+            Column {
                 Text(
-                    text = "Confirm Pairing on ${status.hostName}",
+                    text = host?.deviceModel?.takeIf { it.isNotBlank() } ?: pc.hostName,
                     color = RustLinkColors.TextPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.ExtraBold,
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Verify this 6-digit code matches your Linux PC and click Accept:",
-                    color = RustLinkColors.TextSecondary,
-                    fontSize = 13.sp,
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                Text(
-                    text = status.sasCode,
-                    color = RustLinkColors.AccentCyan,
-                    fontSize = 34.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 3.sp,
-                )
-            }
-        }
-
-        if (status is ConnectionStatus.Error) {
-            SurfaceCard(borderColor = RustLinkColors.Danger.copy(alpha = 0.55f)) {
-                Text(
-                    text = status.message,
-                    color = RustLinkColors.Danger,
+                    text = when (status) {
+                        is ConnectionStatus.Connected -> host?.osName ?: "Connected"
+                        is ConnectionStatus.Connecting -> "Connecting..."
+                        is ConnectionStatus.AwaitingPairing -> "Waiting for approval..."
+                        is ConnectionStatus.Disconnected -> "Disconnected"
+                        is ConnectionStatus.Error -> "Disconnected"
+                    },
+                    color = if (isConnected) RustLinkColors.Success else RustLinkColors.Warning,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
-        }
 
-        // First-Start Empty Card when no PC is linked yet
-        if (state.savedPc == null) {
-            SurfaceCard(accentTop = true) {
-                Text(
-                    text = "Link your Linux PC",
-                    color = RustLinkColors.TextPrimary,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = "Scan the QR code in RustLink Desktop to connect directly over Bluetooth with mutual TLS 1.3.",
-                    color = RustLinkColors.TextSecondary,
-                    fontSize = 13.5.sp,
-                )
-                Spacer(modifier = Modifier.height(18.dp))
-                Button(
-                    onClick = onScanQr,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = RustLinkColors.Accent),
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (isConnected) {
+                    OutlinedButton(
+                        onClick = onDisconnect,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Disconnect", color = RustLinkColors.TextPrimary, fontSize = 13.sp)
+                    }
+                } else {
+                    Button(
+                        onClick = onReconnect,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RustLinkColors.Accent,
+                            contentColor = Color.White,
+                        ),
+                    ) {
+                        Text("Connect", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onSwitchPc,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Text("Scan QR Code", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Switch PC", color = RustLinkColors.TextPrimary, fontSize = 13.sp)
                 }
             }
-        } else {
-            // Linked Linux PC Dashboard Card
-            val pc = state.savedPc
-            val isConnected = status is ConnectionStatus.Connected
-            val host = state.hostTelemetry
 
-            SurfaceCard(accentTop = true) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = host?.deviceModel?.takeIf { it.isNotBlank() } ?: pc.hostName,
-                            color = RustLinkColors.TextPrimary,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = when (status) {
-                                is ConnectionStatus.Connected -> host?.osName ?: "Connected via Bluetooth"
-                                is ConnectionStatus.Connecting -> "Connecting..."
-                                is ConnectionStatus.AwaitingPairing -> "Waiting for approval..."
-                                is ConnectionStatus.Disconnected -> "Disconnected"
-                                is ConnectionStatus.Error -> "Disconnected"
-                            },
-                            color = if (isConnected) RustLinkColors.Success else RustLinkColors.Warning,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-
-                    if (isConnected) {
-                        OutlinedButton(onClick = onDisconnect, shape = RoundedCornerShape(12.dp)) {
-                            Text("Disconnect", color = RustLinkColors.TextPrimary, fontSize = 12.sp)
-                        }
-                    } else {
-                        Button(
-                            onClick = onReconnect,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = RustLinkColors.Accent),
-                        ) {
-                            Text("Connect", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        }
-                    }
-                }
-
-                if (host != null) {
-                    Spacer(modifier = Modifier.height(20.dp))
-                    LaptopTelemetryBlock(host, onRefreshHost)
-                }
+            if (host != null) {
+                Spacer(modifier = Modifier.height(20.dp))
+                LaptopTelemetryBlock(host, onRefreshHost)
             }
         }
 
@@ -226,7 +445,7 @@ fun HomeScreen(
                 fontSize = 13.5.sp,
             )
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -241,7 +460,7 @@ fun HomeScreen(
                     )
                     Text(
                         text = if (state.notificationAccessGranted) {
-                            "Active — live alerts mirror to Linux"
+                            "Active — mirroring to Linux"
                         } else {
                             "Grant access to mirror notifications"
                         },
@@ -257,12 +476,76 @@ fun HomeScreen(
                     Button(
                         onClick = onOpenNotificationSettings,
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = RustLinkColors.Accent),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RustLinkColors.Accent,
+                            contentColor = Color.White,
+                        ),
                     ) {
-                        Text("Enable", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Enable", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PairingBannerIfNeeded(status: ConnectionStatus) {
+    if (status is ConnectionStatus.Connecting) {
+        SurfaceCard {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    color = RustLinkColors.Accent,
+                    trackColor = RustLinkColors.BorderSubtle,
+                    strokeWidth = 2.5.dp,
+                )
+                Text(
+                    text = "Connecting to ${status.hostName}...",
+                    color = RustLinkColors.TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+
+    if (status is ConnectionStatus.AwaitingPairing) {
+        SurfaceCard {
+            Text(
+                text = "Confirm on ${status.hostName}",
+                color = RustLinkColors.TextPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Match this 6-digit code on your PC and click Accept:",
+                color = RustLinkColors.TextSecondary,
+                fontSize = 13.sp,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = status.sasCode,
+                color = RustLinkColors.Accent,
+                fontSize = 32.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 3.sp,
+            )
+        }
+    }
+
+    if (status is ConnectionStatus.Error) {
+        SurfaceCard(borderColor = RustLinkColors.Danger.copy(alpha = 0.55f)) {
+            Text(
+                text = status.message,
+                color = RustLinkColors.Danger,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }
@@ -282,7 +565,6 @@ private fun LaptopTelemetryBlock(host: DeviceTelemetry, onRefresh: () -> Unit) {
             else -> RustLinkColors.Success
         }
 
-        // Circular Battery Ring matching Linux HomeView
         Box(
             modifier = Modifier.size(104.dp),
             contentAlignment = Alignment.Center,
@@ -349,7 +631,7 @@ private fun LaptopTelemetryBlock(host: DeviceTelemetry, onRefresh: () -> Unit) {
                 onClick = onRefresh,
                 shape = RoundedCornerShape(10.dp),
             ) {
-                Text("Refresh Stats", color = RustLinkColors.TextPrimary, fontSize = 12.sp)
+                Text("Refresh", color = RustLinkColors.TextPrimary, fontSize = 12.sp)
             }
         }
     }
@@ -357,31 +639,17 @@ private fun LaptopTelemetryBlock(host: DeviceTelemetry, onRefresh: () -> Unit) {
 
 @Composable
 private fun SurfaceCard(
-    accentTop: Boolean = false,
+    modifier: Modifier = Modifier,
     borderColor: Color = RustLinkColors.BorderSubtle,
-    content: @Composable () -> Unit,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(RustLinkColors.BgCard)
-            .border(1.dp, borderColor, RoundedCornerShape(20.dp)),
-    ) {
-        if (accentTop) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(RustLinkColors.AccentCyan, RustLinkColors.Accent),
-                        ),
-                    ),
-            )
-        }
-        Column(modifier = Modifier.padding(20.dp)) {
-            content()
-        }
-    }
+            .border(1.dp, borderColor, RoundedCornerShape(20.dp))
+            .padding(20.dp),
+        content = content,
+    )
 }

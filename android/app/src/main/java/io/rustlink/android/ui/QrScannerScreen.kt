@@ -1,9 +1,12 @@
 package io.rustlink.android.ui
 
-import androidx.annotation.OptIn
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -12,20 +15,25 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,14 +45,17 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.google.mlkit.vision.barcode.BarcodeScannerOptions
-import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.barcode.common.Barcode
-import com.google.mlkit.vision.common.InputImage
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.NotFoundException
+import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
 import io.rustlink.android.protocol.PairingQrPayload
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
-@OptIn(ExperimentalGetImage::class)
 @Composable
 fun QrScannerScreen(
     onQrScanned: (PairingQrPayload) -> Unit,
@@ -52,18 +63,74 @@ fun QrScannerScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val delivered = remember { mutableStateOf(false) }
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED,
+        )
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasCameraPermission = granted
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasCameraPermission) {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    if (!hasCameraPermission) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(RustLinkColors.BgApp)
+                .systemBarsPadding()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(
+                    text = "Camera permission is required to scan the RustLink QR code.",
+                    color = RustLinkColors.TextPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Button(
+                    onClick = { cameraPermissionLauncher.launch(Manifest.permission.CAMERA) },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RustLinkColors.Accent,
+                        contentColor = Color.White,
+                    ),
+                ) {
+                    Text("Grant Camera Access", fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(onClick = onCancel, shape = RoundedCornerShape(12.dp)) {
+                    Text("Back", color = RustLinkColors.TextPrimary)
+                }
+            }
+        }
+        return
+    }
+
+    val delivered = remember { AtomicBoolean(false) }
     val executor = remember { Executors.newSingleThreadExecutor() }
-    val scanner = remember {
-        val opts = BarcodeScannerOptions.Builder()
-            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-            .build()
-        BarcodeScanning.getClient(opts)
+    val qrReader = remember { QRCodeReader() }
+    val decodeHints = remember {
+        mapOf(
+            DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+            DecodeHintType.TRY_HARDER to true,
+        )
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            scanner.close()
             executor.shutdown()
         }
     }
@@ -80,7 +147,7 @@ fun QrScannerScreen(
                 val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                 cameraProviderFuture.addListener(
                     {
-                        val provider = cameraProviderFuture.get()
+                        val provider = runCatching { cameraProviderFuture.get() }.getOrNull() ?: return@addListener
                         val preview = Preview.Builder().build().apply {
                             surfaceProvider = previewView.surfaceProvider
                         }
@@ -89,28 +156,17 @@ fun QrScannerScreen(
                             .build()
                             .apply {
                                 setAnalyzer(executor) { imageProxy ->
-                                    val mediaImage = imageProxy.image
-                                    if (mediaImage != null && !delivered.value) {
-                                        val input = InputImage.fromMediaImage(
-                                            mediaImage,
-                                            imageProxy.imageInfo.rotationDegrees,
-                                        )
-                                        scanner.process(input)
-                                            .addOnSuccessListener { barcodes ->
-                                                for (code in barcodes) {
-                                                    val raw = code.rawValue ?: continue
-                                                    val parsed = PairingQrPayload.parse(raw)
-                                                    if (parsed != null && !delivered.value) {
-                                                        delivered.value = true
-                                                        ContextCompat.getMainExecutor(ctx).execute {
-                                                            onQrScanned(parsed)
-                                                        }
-                                                        break
-                                                    }
+                                    try {
+                                        if (!delivered.get()) {
+                                            val raw = decodeQrFromYPlane(imageProxy, qrReader, decodeHints)
+                                            val parsed = raw?.let { PairingQrPayload.parse(it) }
+                                            if (parsed != null && delivered.compareAndSet(false, true)) {
+                                                ContextCompat.getMainExecutor(ctx).execute {
+                                                    onQrScanned(parsed)
                                                 }
                                             }
-                                            .addOnCompleteListener { imageProxy.close() }
-                                    } else {
+                                        }
+                                    } finally {
                                         imageProxy.close()
                                     }
                                 }
@@ -138,7 +194,7 @@ fun QrScannerScreen(
                 .align(Alignment.Center)
                 .size(250.dp)
                 .clip(RoundedCornerShape(24.dp))
-                .border(2.5.dp, RustLinkColors.AccentCyan, RoundedCornerShape(24.dp)),
+                .border(2.5.dp, RustLinkColors.Accent, RoundedCornerShape(24.dp)),
         )
 
         // Bottom overlay bar
@@ -146,8 +202,9 @@ fun QrScannerScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Color(0xCC0B0C10))
-                .padding(24.dp),
+                .background(Color(0xD90B0C10))
+                .systemBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
@@ -157,14 +214,49 @@ fun QrScannerScreen(
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(modifier = Modifier.height(14.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
+            OutlinedButton(
+                onClick = onCancel,
+                shape = RoundedCornerShape(12.dp),
             ) {
-                OutlinedButton(onClick = onCancel) {
-                    Text("Cancel", color = RustLinkColors.TextPrimary)
-                }
+                Text("Cancel", color = RustLinkColors.TextPrimary)
             }
         }
+    }
+}
+
+private fun decodeQrFromYPlane(
+    imageProxy: ImageProxy,
+    reader: QRCodeReader,
+    hints: Map<DecodeHintType, Any>,
+): String? {
+    val plane = imageProxy.planes.firstOrNull() ?: return null
+    val width = imageProxy.width
+    val height = imageProxy.height
+    if (width <= 0 || height <= 0) return null
+
+    val rowStride = plane.rowStride
+    val buffer = plane.buffer
+    val yBytes = ByteArray(width * height)
+
+    buffer.rewind()
+    if (rowStride == width) {
+        buffer.get(yBytes)
+    } else {
+        for (row in 0 until height) {
+            buffer.position(row * rowStride)
+            buffer.get(yBytes, row * width, width)
+        }
+    }
+
+    return try {
+        val source = PlanarYUVLuminanceSource(yBytes, width, height, 0, 0, width, height, false)
+        val bitmap = BinaryBitmap(HybridBinarizer(source))
+        reader.decode(bitmap, hints).text
+    } catch (_: NotFoundException) {
+        null
+    } catch (_: Exception) {
+        null
+    } finally {
+        reader.reset()
     }
 }

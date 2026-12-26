@@ -44,6 +44,7 @@ data class WireDeviceInfo(
     val id: String,
     val name: String,
     @SerialName("device_type") val deviceType: String = "phone",
+    @SerialName("protocol_version") val protocolVersion: Int = PROTOCOL_VERSION,
     @SerialName("tcp_port") val tcpPort: Int = 0,
     val capabilities: List<String> = listOf(
         Capabilities.NOTIFICATIONS,
