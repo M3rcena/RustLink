@@ -1,5 +1,5 @@
 import { ScrollView } from "std-widgets.slint";
-import { BtCandidateRow, EventRow, FeatureRow, Theme } from "./theme.slint";
+import { BtCandidateRow, EventRow, FeatureRow, NotificationRow, Theme } from "./theme.slint";
 import {
     BrandLogo,
     BrandMark,
@@ -11,8 +11,9 @@ import {
 import { SplashWindow } from "./splash.slint";
 import { WelcomeView } from "./welcome.slint";
 import { HomeView } from "./home.slint";
+import { MediaView } from "./media.slint";
 
-export { BtCandidateRow, EventRow, FeatureRow, Theme, SplashWindow }
+export { BtCandidateRow, EventRow, FeatureRow, NotificationRow, Theme, SplashWindow }
 
 component SidebarNavItem {
     in property <string> label: "";
@@ -220,7 +221,7 @@ export component MainWindow inherits Window {
 
     // Global shell state
     in-out property <bool> is_phone_linked: false;
-    in-out property <int> active_tab: 0; // 0: Home, 1: Calls, 2: Messages, 3: Contacts, 4: Files, 5: Events, 6: Settings
+    in-out property <int> active_tab: 0; // 0: Home, 1: Media, 2: Calls, 3: Messages, 4: Contacts, 5: Files, 6: Events, 7: Settings
     in-out property <bool> sidebar_collapsed: false;
     in-out property <bool> is_dark_mode <=> Theme.is_dark;
     in-out property <int> theme_preset <=> Theme.preset;
@@ -274,6 +275,7 @@ export component MainWindow inherits Window {
 
     // Models
     in-out property <[BtCandidateRow]> bt_candidates: [];
+    in-out property <[NotificationRow]> notifications: [];
     in-out property <[EventRow]> events: [];
     in-out property <[FeatureRow]> features: [];
 
@@ -445,35 +447,43 @@ export component MainWindow inherits Window {
                     }
 
                     SidebarNavItem {
-                        label: "Calls";
-                        icon_commands: "M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z";
+                        label: "Media";
+                        icon_commands: "M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z";
                         active: root.active_tab == 1;
                         collapsed: root.sidebar_collapsed;
                         clicked => { root.active_tab = 1; }
                     }
 
                     SidebarNavItem {
-                        label: "Messages";
-                        icon_commands: "M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z";
+                        label: "Calls";
+                        icon_commands: "M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z";
                         active: root.active_tab == 2;
                         collapsed: root.sidebar_collapsed;
                         clicked => { root.active_tab = 2; }
                     }
 
                     SidebarNavItem {
-                        label: "Contacts";
-                        icon_commands: "M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z";
+                        label: "Messages";
+                        icon_commands: "M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z";
                         active: root.active_tab == 3;
                         collapsed: root.sidebar_collapsed;
                         clicked => { root.active_tab = 3; }
                     }
 
                     SidebarNavItem {
-                        label: "Files";
-                        icon_commands: "M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z";
+                        label: "Contacts";
+                        icon_commands: "M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z";
                         active: root.active_tab == 4;
                         collapsed: root.sidebar_collapsed;
                         clicked => { root.active_tab = 4; }
+                    }
+
+                    SidebarNavItem {
+                        label: "Files";
+                        icon_commands: "M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z";
+                        active: root.active_tab == 5;
+                        collapsed: root.sidebar_collapsed;
+                        clicked => { root.active_tab = 5; }
                     }
 
                     Rectangle {
@@ -492,17 +502,17 @@ export component MainWindow inherits Window {
                     SidebarNavItem {
                         label: "Events";
                         icon_commands: "M13 10V3L4 14h7v7l9-11h-7z";
-                        active: root.active_tab == 5;
+                        active: root.active_tab == 6;
                         collapsed: root.sidebar_collapsed;
-                        clicked => { root.active_tab = 5; }
+                        clicked => { root.active_tab = 6; }
                     }
 
                     SidebarNavItem {
                         label: "Settings";
                         icon_commands: "M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z";
-                        active: root.active_tab == 6;
+                        active: root.active_tab == 7;
                         collapsed: root.sidebar_collapsed;
-                        clicked => { root.active_tab = 6; }
+                        clicked => { root.active_tab = 7; }
                     }
                 }
 
@@ -515,51 +525,34 @@ export component MainWindow inherits Window {
                     border-width: 1px;
                     border-color: Theme.border_subtle;
 
-                    HorizontalLayout {
+                    VerticalLayout {
                         padding: 12px;
-                        spacing: 10px;
-                        alignment: space-between;
+                        spacing: 2px;
 
-                        VerticalLayout {
-                            spacing: 2px;
-                            horizontal-stretch: 1;
-                            alignment: center;
-
-                            Text {
-                                text: root.linked_phone_name;
-                                color: Theme.text_primary;
-                                font-size: 13px;
-                                font-weight: 700;
-                                overflow: elide;
-                            }
-
-                            Text {
-                                text: root.linked_phone_connected
-                                    ? (root.linked_has_battery
-                                        ? "Connected  ·  \{root.linked_battery_percent}%"
-                                        : "Connected")
-                                    : "Disconnected";
-                                color: root.linked_phone_connected ? Theme.success : Theme.warning;
-                                font-size: 11.5px;
-                                font-weight: 600;
-                            }
+                        Text {
+                            text: root.linked_phone_name;
+                            color: Theme.text_primary;
+                            font-size: 13px;
+                            font-weight: 700;
+                            overflow: elide;
                         }
 
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 8px;
-                                height: 8px;
-                                border-radius: 4px;
-                                background: root.linked_phone_connected ? Theme.success : Theme.warning;
-                            }
+                        Text {
+                            text: root.linked_phone_connected
+                                ? (root.linked_has_battery
+                                    ? "Connected  ·  ~\{root.linked_battery_percent}%"
+                                    : "Connected")
+                                : "Disconnected";
+                            color: root.linked_phone_connected ? Theme.success : Theme.warning;
+                            font-size: 11.5px;
+                            font-weight: 600;
                         }
                     }
                 }
             }
         }
 
-        // Main Content Pane (centered max-width stage for maximized displays)
+        // Main Content Pane (full-width fluid workspace using all available space)
         content_host := Rectangle {
             horizontal-stretch: 1;
             vertical-stretch: 1;
@@ -567,121 +560,175 @@ export component MainWindow inherits Window {
 
             // Subtle ambient top light matching WelcomeView
             Rectangle {
-                x: (parent.width - 680px) / 2;
-                y: -260px;
-                width: 680px;
-                height: 680px;
+                x: (parent.width - 760px) / 2;
+                y: -280px;
+                width: 760px;
+                height: 760px;
                 background: @radial-gradient(circle, Theme.accent_glow 0%, transparent 62%);
-                opacity: Theme.is_dark ? 0.24 : 0.12;
+                opacity: Theme.is_dark ? 0.22 : 0.10;
             }
 
-            ScrollView {
+            // Full-height non-squeezed layout for Home Tab 0
+            if root.active_tab == 0: VerticalLayout {
+                width: 100%;
+                height: 100%;
+                padding: 28px;
+                spacing: 16px;
+
+                if root.notice_text != "": Rectangle {
+                    vertical-stretch: 0;
+                    border-radius: 12px;
+                    background: root.notice_is_error
+                        ? #ef444422
+                        : Theme.accent.transparentize(0.84);
+                    border-width: 1px;
+                    border-color: root.notice_is_error
+                        ? #ef444466
+                        : Theme.accent.transparentize(0.50);
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 12px;
+                        padding-top: 9px;
+                        padding-bottom: 9px;
+                        spacing: 12px;
+                        alignment: space-between;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.notice_text;
+                            color: Theme.text_primary;
+                            font-size: 13px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                        }
+
+                        SecondaryButton {
+                            btn_height: 28px;
+                            text: "Dismiss";
+                            clicked => { root.dismiss_notice(); }
+                        }
+                    }
+                }
+
+                HomeView {
+                    vertical-stretch: 1;
+                    phone_name: root.linked_phone_name;
+                    phone_connected: root.linked_phone_connected;
+                    has_battery: root.linked_has_battery;
+                    battery_percent: root.linked_battery_percent;
+                    has_media: root.linked_has_media;
+                    media_status: root.linked_media_status;
+                    media_title: root.linked_media_title;
+                    media_artist: root.linked_media_artist;
+                    notifications: root.notifications;
+
+                    reconnect_phone => { root.reconnect_linked_phone(); }
+                    disconnect_phone => { root.disconnect_linked_phone(); }
+                    switch_phone => { root.switch_linked_phone(); }
+                    refresh_phone => { root.refresh_requested(); }
+                    media_command(cmd) => { root.linked_media_command(cmd); }
+                    open_tab(idx) => { root.active_tab = idx; }
+                    select_theme_preset(idx) => { root.select_theme_preset(idx); }
+                    toggle_theme => { root.toggle_theme(); }
+                }
+            }
+
+            // Full-width scrollable container for Tabs 1..7
+            if root.active_tab != 0: ScrollView {
                 width: 100%;
                 height: 100%;
 
-                HorizontalLayout {
-                    padding: 32px;
+                VerticalLayout {
+                    width: content_host.width;
+                    padding: 28px;
+                    alignment: start;
+                    spacing: 20px;
 
-                    Rectangle { horizontal-stretch: 1; }
+                    if root.notice_text != "": Rectangle {
+                        border-radius: 12px;
+                        background: root.notice_is_error
+                            ? #ef444422
+                            : Theme.accent.transparentize(0.84);
+                        border-width: 1px;
+                        border-color: root.notice_is_error
+                            ? #ef444466
+                            : Theme.accent.transparentize(0.50);
 
-                    VerticalLayout {
-                        width: Math.min(content_host.width - 64px, 980px);
-                        alignment: start;
-                        spacing: 20px;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 12px;
+                            padding-top: 9px;
+                            padding-bottom: 9px;
+                            spacing: 12px;
+                            alignment: space-between;
 
-                        // Dismissible Notice Banner
-                        if root.notice_text != "": Rectangle {
-                            border-radius: 12px;
-                            background: root.notice_is_error
-                                ? #ef444422
-                                : Theme.accent.transparentize(0.84);
-                            border-width: 1px;
-                            border-color: root.notice_is_error
-                                ? #ef444466
-                                : Theme.accent.transparentize(0.50);
+                            Text {
+                                horizontal-stretch: 1;
+                                text: root.notice_text;
+                                color: Theme.text_primary;
+                                font-size: 13px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
 
-                            HorizontalLayout {
-                                padding-left: 16px;
-                                padding-right: 12px;
-                                padding-top: 9px;
-                                padding-bottom: 9px;
-                                spacing: 12px;
-                                alignment: space-between;
-
-                                Text {
-                                    horizontal-stretch: 1;
-                                    text: root.notice_text;
-                                    color: Theme.text_primary;
-                                    font-size: 13px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                    wrap: word-wrap;
-                                }
-
-                                SecondaryButton {
-                                    btn_height: 28px;
-                                    text: "Dismiss";
-                                    clicked => { root.dismiss_notice(); }
-                                }
+                            SecondaryButton {
+                                btn_height: 28px;
+                                text: "Dismiss";
+                                clicked => { root.dismiss_notice(); }
                             }
                         }
+                    }
 
-                        // TAB 0: HOME DASHBOARD
-                        if root.active_tab == 0: HomeView {
-                            phone_name: root.linked_phone_name;
-                            phone_connected: root.linked_phone_connected;
-                            has_battery: root.linked_has_battery;
-                            battery_percent: root.linked_battery_percent;
-                            has_media: root.linked_has_media;
-                            media_status: root.linked_media_status;
-                            media_title: root.linked_media_title;
-                            media_artist: root.linked_media_artist;
+                    // TAB 1: DEDICATED MEDIA PLAYER
+                    if root.active_tab == 1: MediaView {
+                        phone_name: root.linked_phone_name;
+                        phone_connected: root.linked_phone_connected;
+                        has_media: root.linked_has_media;
+                        media_status: root.linked_media_status;
+                        media_title: root.linked_media_title;
+                        media_artist: root.linked_media_artist;
+                        media_album: root.linked_media_album;
+                        media_command(cmd) => { root.linked_media_command(cmd); }
+                    }
 
-                            reconnect_phone => { root.reconnect_linked_phone(); }
-                            disconnect_phone => { root.disconnect_linked_phone(); }
-                            switch_phone => { root.switch_linked_phone(); }
-                            refresh_phone => { root.refresh_requested(); }
-                            media_command(cmd) => { root.linked_media_command(cmd); }
-                            open_tab(idx) => { root.active_tab = idx; }
-                            select_theme_preset(idx) => { root.select_theme_preset(idx); }
-                            toggle_theme => { root.toggle_theme(); }
-                        }
+                    // TABS 2..5: ZERO-APP BLUETOOTH FEATURE SLOTS
+                    if root.active_tab == 2: PlannedModuleView {
+                        title: "Phone Calls";
+                        profile_tag: "HFP";
+                        supported: root.linked_has_hfp;
+                        icon_commands: "M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z";
+                        description: "Dial numbers, answer incoming calls, hang up, and route live call audio through Linux over Bluetooth Hands-Free Profile (PipeWire Telephony) with zero phone app required.";
+                    }
 
-                // TABS 1..4: ZERO-APP BLUETOOTH FEATURE SLOTS
-                if root.active_tab == 1: PlannedModuleView {
-                    title: "Phone Calls";
-                    profile_tag: "HFP";
-                    supported: root.linked_has_hfp;
-                    icon_commands: "M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z";
-                    description: "Dial numbers, answer incoming calls, hang up, and route live call audio through Linux over Bluetooth Hands-Free Profile (PipeWire Telephony) with zero phone app required.";
-                }
+                    if root.active_tab == 3: PlannedModuleView {
+                        title: "Messages & SMS";
+                        profile_tag: "MAP";
+                        supported: root.linked_has_map;
+                        icon_commands: "M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z";
+                        description: "List SMS inbox/sent folders, watch incoming messages in real time, and compose replies directly over Bluetooth Message Access Profile (org.bluez.obex).";
+                    }
 
-                if root.active_tab == 2: PlannedModuleView {
-                    title: "Messages & SMS";
-                    profile_tag: "MAP";
-                    supported: root.linked_has_map;
-                    icon_commands: "M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z";
-                    description: "List SMS inbox/sent folders, watch incoming messages in real time, and compose replies directly over Bluetooth Message Access Profile (org.bluez.obex).";
-                }
+                    if root.active_tab == 4: PlannedModuleView {
+                        title: "Contacts & Call History";
+                        profile_tag: "PBAP";
+                        supported: root.linked_has_pbap;
+                        icon_commands: "M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z";
+                        description: "Sync your phone's address book and recent incoming/outgoing/missed call history natively over Bluetooth Phonebook Access Profile (org.bluez.obex).";
+                    }
 
-                if root.active_tab == 3: PlannedModuleView {
-                    title: "Contacts & Call History";
-                    profile_tag: "PBAP";
-                    supported: root.linked_has_pbap;
-                    icon_commands: "M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z";
-                    description: "Sync your phone's address book and recent incoming/outgoing/missed call history natively over Bluetooth Phonebook Access Profile (org.bluez.obex).";
-                }
+                    if root.active_tab == 5: PlannedModuleView {
+                        title: "File Transfer";
+                        profile_tag: "OPP";
+                        supported: root.linked_has_opp;
+                        icon_commands: "M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z";
+                        description: "Send photos, documents, and downloads directly to your linked phone or accept incoming transfers over Bluetooth Object Push Profile.";
+                    }
 
-                if root.active_tab == 4: PlannedModuleView {
-                    title: "File Transfer";
-                    profile_tag: "OPP";
-                    supported: root.linked_has_opp;
-                    icon_commands: "M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z";
-                    description: "Send photos, documents, and downloads directly to your linked phone or accept incoming transfers over Bluetooth Object Push Profile.";
-                }
-
-                // TAB 5: LIVE EVENTS
-                if root.active_tab == 5: VerticalLayout {
+                    // TAB 6: LIVE EVENTS
+                    if root.active_tab == 6: VerticalLayout {
                     spacing: 16px;
 
                     HorizontalLayout {
@@ -755,8 +802,8 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // TAB 6: SETTINGS & SECURITY
-                if root.active_tab == 6: VerticalLayout {
+                // TAB 7: SETTINGS & SECURITY
+                if root.active_tab == 7: VerticalLayout {
                     spacing: 16px;
 
                     HorizontalLayout {
@@ -946,9 +993,6 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-            }
-
-                    Rectangle { horizontal-stretch: 1; }
                 }
             }
         }

@@ -1,4 +1,5 @@
-import { Theme } from "./theme.slint";
+import { ScrollView } from "std-widgets.slint";
+import { NotificationRow, Theme } from "./theme.slint";
 import {
     PrimaryGradientButton,
     SecondaryButton,
@@ -6,7 +7,62 @@ import {
     ThemeSwatchBar,
 } from "./components.slint";
 
-component IconActionButton {
+/// Clean modern smartphone emblem (rounded bezel, subtle top speaker pill,
+/// screen inset, and bottom home indicator).
+component SmartphoneEmblem {
+    in property <bool> active: true;
+    in property <length> size: 46px;
+
+    width: root.size;
+    height: root.size;
+
+    Rectangle {
+        border-radius: 14px;
+        background: root.active
+            ? Theme.accent.transparentize(0.86)
+            : Theme.bg_card_secondary;
+        border-width: 1px;
+        border-color: root.active
+            ? Theme.accent.transparentize(0.55)
+            : Theme.border_subtle;
+
+        // Crisp stylized smartphone body
+        Rectangle {
+            x: (parent.width - 18px) / 2;
+            y: (parent.height - 28px) / 2;
+            width: 18px;
+            height: 28px;
+            border-radius: 4.5px;
+            background: root.active
+                ? Theme.accent.transparentize(0.78)
+                : transparent;
+            border-width: 1.8px;
+            border-color: root.active ? Theme.accent : Theme.text_muted;
+
+            // Top earpiece / dynamic island pill
+            Rectangle {
+                x: (parent.width - 6px) / 2;
+                y: 3.5px;
+                width: 6px;
+                height: 2px;
+                border-radius: 1px;
+                background: root.active ? Theme.accent : Theme.text_muted;
+            }
+
+            // Bottom home indicator bar
+            Rectangle {
+                x: (parent.width - 7px) / 2;
+                y: parent.height - 5px;
+                width: 7px;
+                height: 1.8px;
+                border-radius: 0.9px;
+                background: root.active ? Theme.accent : Theme.text_muted;
+            }
+        }
+    }
+}
+
+component CircleIconButton {
     in property <string> icon_commands: "";
     in property <bool> enabled: true;
     in property <bool> primary: false;
@@ -29,7 +85,7 @@ component IconActionButton {
             : (root.primary
                 ? Theme.btn_top_light_border
                 : (t.has-hover ? Theme.border_hover : Theme.border_subtle));
-        drop-shadow-blur: root.primary && root.enabled ? 14px : 0px;
+        drop-shadow-blur: root.primary && root.enabled ? 16px : 0px;
         drop-shadow-color: root.primary && root.enabled ? Theme.accent_glow : transparent;
         animate background, border-color { duration: 140ms; }
 
@@ -48,106 +104,113 @@ component IconActionButton {
                     stroke_color: !root.enabled
                         ? Theme.text_muted
                         : (root.primary ? #ffffff : Theme.text_primary);
-                    size: root.primary ? 18px : 16px;
+                    size: root.primary ? 18px : 15px;
                 }
             }
         }
     }
 }
 
-component HomeModuleCard {
-    in property <string> title: "";
-    in property <string> subtitle: "";
-    in property <string> icon_commands: "";
-    callback clicked();
+/// Circular vector battery gauge with live color ramp, rounded arc cap,
+/// and subtle radial halo.
+component BatteryRingGauge {
+    in property <bool> has_battery: false;
+    in property <int> percent: 0;
 
-    height: 118px;
-    min-width: 0px;
-    preferred-width: 0px;
-    vertical-stretch: 0;
+    private property <float> frac: root.has_battery
+        ? Math.max(0.02, Math.min(0.999, root.percent / 100.0))
+        : 0.0;
+    private property <angle> sweep_angle: root.frac * 360deg;
+    private property <color> ring_color: !root.has_battery
+        ? Theme.text_muted
+        : (root.percent <= 20 ? Theme.danger
+        : (root.percent <= 40 ? Theme.warning : Theme.success));
 
+    width: 132px;
+    height: 132px;
+
+    // Soft glow matching charge level
     Rectangle {
-        border-radius: 18px;
-        background: touch.has-hover ? Theme.bg_card_hover : Theme.bg_card;
-        border-width: 1px;
-        border-color: touch.has-hover ? Theme.border_hover : Theme.border_subtle;
-        drop-shadow-blur: 16px;
-        drop-shadow-color: Theme.card_shadow_color;
-        drop-shadow-offset-y: 4px;
-        animate background, border-color { duration: 150ms; }
+        x: -10px;
+        y: -10px;
+        width: 152px;
+        height: 152px;
+        border-radius: 76px;
+        background: @radial-gradient(circle, root.ring_color.transparentize(0.76) 0%, transparent 66%);
+    }
 
-        touch := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.clicked(); }
+    // Background track ring
+    Path {
+        x: 0px;
+        y: 0px;
+        width: 132px;
+        height: 132px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: Theme.is_dark ? #ffffff14 : #cbd5e1;
+        stroke-width: 9px;
+        fill: transparent;
+        commands: "M 50 10 A 40 40 0 1 1 49.99 10 Z";
+    }
+
+    // Active live charge arc
+    if root.has_battery && root.percent > 0: Path {
+        x: 0px;
+        y: 0px;
+        width: 132px;
+        height: 132px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 100;
+        viewbox-height: 100;
+        stroke: root.ring_color;
+        stroke-width: 9px;
+        stroke-line-cap: round;
+        fill: transparent;
+
+        MoveTo {
+            x: 50;
+            y: 10;
+        }
+        ArcTo {
+            radius-x: 40;
+            radius-y: 40;
+            x: 50 + 40 * Math.sin(root.sweep_angle);
+            y: 50 - 40 * Math.cos(root.sweep_angle);
+            large-arc: root.frac > 0.5;
+            sweep: true;
+        }
+    }
+
+    // Center numeric readout
+    VerticalLayout {
+        alignment: center;
+        spacing: 2px;
+
+        Text {
+            text: root.has_battery ? "\{root.percent}%" : "--";
+            color: Theme.text_primary;
+            font-size: 27px;
+            font-weight: 900;
+            horizontal-alignment: center;
         }
 
-        HorizontalLayout {
-            padding: 22px;
-            spacing: 16px;
-            alignment: space-between;
-
-            HorizontalLayout {
-                spacing: 16px;
-                horizontal-stretch: 1;
-
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 48px;
-                        height: 48px;
-                        border-radius: 14px;
-                        background: Theme.accent.transparentize(0.86);
-                        border-width: 1px;
-                        border-color: Theme.accent.transparentize(0.55);
-
-                        HorizontalLayout {
-                            alignment: center;
-                            VerticalLayout {
-                                alignment: center;
-                                SvgIcon {
-                                    commands: root.icon_commands;
-                                    stroke_color: Theme.accent;
-                                    size: 22px;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 4px;
-                    horizontal-stretch: 1;
-
-                    Text {
-                        text: root.title;
-                        color: Theme.text_primary;
-                        font-size: 16px;
-                        font-weight: 800;
-                    }
-
-                    Text {
-                        text: root.subtitle;
-                        color: Theme.text_secondary;
-                        font-size: 12.5px;
-                        overflow: elide;
-                    }
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-                SvgIcon {
-                    commands: "M9 5l7 7-7 7";
-                    stroke_color: touch.has-hover ? Theme.accent : Theme.text_muted;
-                    size: 16px;
-                }
-            }
+        Text {
+            text: !root.has_battery ? "No data"
+                : (root.percent <= 20 ? "Low"
+                : (root.percent <= 40 ? "Moderate" : "Good"));
+            color: root.ring_color;
+            font-size: 11px;
+            font-weight: 700;
+            horizontal-alignment: center;
         }
     }
 }
 
-/// Clean, minimalist Home dashboard centered on the linked Bluetooth phone.
+/// Full-width 3-card Home dashboard: Battery gauge + Now Playing media widget
+/// across the top, and a full-width Notifications feed below.
 export component HomeView {
     in property <string> phone_name: "My Phone";
     in property <bool> phone_connected: false;
@@ -160,6 +223,9 @@ export component HomeView {
     in property <string> media_title: "";
     in property <string> media_artist: "";
 
+    // Live notifications feed
+    in property <[NotificationRow]> notifications: [];
+
     callback reconnect_phone();
     callback disconnect_phone();
     callback switch_phone();
@@ -170,19 +236,90 @@ export component HomeView {
     callback toggle_theme();
 
     VerticalLayout {
-        spacing: 22px;
-        alignment: start;
+        width: 100%;
+        height: 100%;
+        spacing: 20px;
 
-        // Clean Header Row
+        // Full-Width Header Bar: Phone Identity & Controls (Left) | Theme Controls (Right)
         HorizontalLayout {
             alignment: space-between;
+            spacing: 16px;
 
-            Text {
-                text: "Home";
-                color: Theme.text_primary;
-                font-size: 26px;
-                font-weight: 800;
-                vertical-alignment: center;
+            HorizontalLayout {
+                spacing: 16px;
+                alignment: start;
+
+                VerticalLayout {
+                    alignment: center;
+                    SmartphoneEmblem {
+                        active: root.phone_connected;
+                        size: 46px;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+
+                    Text {
+                        text: root.phone_name;
+                        color: Theme.text_primary;
+                        font-size: 22px;
+                        font-weight: 800;
+                    }
+
+                    Text {
+                        text: root.phone_connected ? "Connected" : "Disconnected";
+                        color: root.phone_connected ? Theme.success : Theme.warning;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 1px;
+                        height: 28px;
+                        background: Theme.border_subtle;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        if !root.phone_connected: PrimaryGradientButton {
+                            btn_height: 36px;
+                            text: "Reconnect";
+                            clicked => { root.reconnect_phone(); }
+                        }
+                        if root.phone_connected: SecondaryButton {
+                            btn_height: 36px;
+                            text: "Disconnect";
+                            clicked => { root.disconnect_phone(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        SecondaryButton {
+                            btn_height: 36px;
+                            text: "Switch";
+                            clicked => { root.switch_phone(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        CircleIconButton {
+                            btn_size: 36px;
+                            icon_commands: "M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15";
+                            clicked => { root.refresh_phone(); }
+                        }
+                    }
+                }
             }
 
             VerticalLayout {
@@ -194,361 +331,468 @@ export component HomeView {
             }
         }
 
-        // Hero Linked Phone Card (matches minimalist accent-hairline card language)
-        Rectangle {
-            height: 112px;
+        // TOP ROW: Battery Gauge Card (Left) + Now Playing Media Widget (Right)
+        HorizontalLayout {
+            spacing: 20px;
+            height: 220px;
             vertical-stretch: 0;
-            border-radius: 22px;
-            background: Theme.bg_card;
-            border-width: 1px;
-            border-color: Theme.border_subtle;
-            drop-shadow-blur: 22px;
-            drop-shadow-color: Theme.card_shadow_color;
-            drop-shadow-offset-y: 6px;
-            clip: true;
 
-            // Crisp top gradient accent hairline
+            // CARD 1: BATTERY BOX
             Rectangle {
-                x: 0px;
-                y: 0px;
-                width: parent.width;
-                height: 2px;
-                background: Theme.logo_gradient;
-            }
+                min-width: 0px;
+                preferred-width: 0px;
+                horizontal-stretch: 1;
+                border-radius: 22px;
+                background: Theme.bg_card;
+                border-width: 1px;
+                border-color: Theme.border_subtle;
+                drop-shadow-blur: 20px;
+                drop-shadow-color: Theme.card_shadow_color;
+                drop-shadow-offset-y: 6px;
+                clip: true;
 
-            HorizontalLayout {
-                padding-left: 24px;
-                padding-right: 24px;
-                spacing: 20px;
-                alignment: space-between;
-
-                // Left: Phone Icon + Name + Clean Status Line
-                HorizontalLayout {
-                    spacing: 16px;
-                    horizontal-stretch: 1;
-
-                    VerticalLayout {
-                        alignment: center;
-
-                        Rectangle {
-                            width: 56px;
-                            height: 56px;
-                            border-radius: 16px;
-                            background: root.phone_connected
-                                ? Theme.accent.transparentize(0.86)
-                                : Theme.bg_card_secondary;
-                            border-width: 1px;
-                            border-color: root.phone_connected
-                                ? Theme.accent.transparentize(0.55)
-                                : Theme.border_subtle;
-
-                            HorizontalLayout {
-                                alignment: center;
-                                VerticalLayout {
-                                    alignment: center;
-                                    SvgIcon {
-                                        commands: "M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z";
-                                        stroke_color: root.phone_connected ? Theme.accent : Theme.text_muted;
-                                        size: 26px;
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                x: 42px;
-                                y: 42px;
-                                width: 11px;
-                                height: 11px;
-                                border-radius: 5.5px;
-                                background: root.phone_connected ? Theme.success : Theme.warning;
-                                border-width: 2px;
-                                border-color: Theme.bg_card;
-                            }
-                        }
-                    }
-
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 4px;
-                        horizontal-stretch: 1;
-
-                        Text {
-                            text: root.phone_name;
-                            color: Theme.text_primary;
-                            font-size: 21px;
-                            font-weight: 800;
-                            overflow: elide;
-                        }
-
-                        Text {
-                            text: root.phone_connected ? "Connected" : "Disconnected";
-                            color: root.phone_connected ? Theme.success : Theme.warning;
-                            font-size: 13px;
-                            font-weight: 600;
-                        }
-                    }
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: 2px;
+                    background: Theme.logo_gradient;
                 }
 
-                // Right: Inline Battery Bar + Clean Action Controls
                 HorizontalLayout {
-                    spacing: 18px;
-                    alignment: end;
+                    padding: 24px;
+                    spacing: 26px;
 
-                    if root.has_battery: VerticalLayout {
+                    VerticalLayout {
                         alignment: center;
-                        spacing: 6px;
-                        width: 112px;
+                        BatteryRingGauge {
+                            has_battery: root.has_battery;
+                            percent: root.battery_percent;
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 14px;
+
+                        VerticalLayout {
+                            spacing: 4px;
+
+                            Text {
+                                text: "Battery";
+                                color: Theme.text_primary;
+                                font-size: 18px;
+                                font-weight: 800;
+                            }
+
+                            Text {
+                                text: !root.has_battery
+                                    ? "Waiting for battery level"
+                                    : (root.battery_percent <= 20
+                                        ? "Battery running low — charge soon"
+                                        : (root.battery_percent <= 40
+                                            ? "Moderate charge remaining"
+                                            : "Healthy charge level"));
+                                color: Theme.text_secondary;
+                                font-size: 13px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        // 10-segment sleek charge cells
+                        HorizontalLayout {
+                            spacing: 5px;
+                            height: 16px;
+
+                            for seg[idx] in [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]: Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: 4px;
+                                background: root.has_battery && root.battery_percent >= seg
+                                    ? (root.battery_percent <= 20 ? Theme.danger
+                                        : (root.battery_percent <= 40 ? Theme.warning : Theme.success))
+                                    : (Theme.is_dark ? #ffffff12 : #e2e8f0);
+                                animate background { duration: 180ms; }
+                            }
+                        }
 
                         HorizontalLayout {
                             alignment: space-between;
+
                             Text {
-                                text: "Battery";
+                                text: root.phone_connected
+                                    ? "Bluetooth HFP (20% steps)"
+                                    : "Phone disconnected";
                                 color: Theme.text_muted;
                                 font-size: 11.5px;
                                 font-weight: 600;
                             }
+
                             Text {
-                                text: "\{root.battery_percent}%";
-                                color: root.battery_percent <= 20
-                                    ? Theme.danger
-                                    : (root.battery_percent <= 40 ? Theme.warning : Theme.text_primary);
-                                font-size: 13px;
-                                font-weight: 800;
-                            }
-                        }
-
-                        Rectangle {
-                            height: 6px;
-                            border-radius: 3px;
-                            background: Theme.bg_input;
-                            clip: true;
-
-                            Rectangle {
-                                x: 0px;
-                                y: 0px;
-                                width: parent.width * Math.max(0.0, Math.min(1.0, root.battery_percent / 100.0));
-                                height: 100%;
-                                border-radius: 3px;
-                                background: root.battery_percent <= 20
-                                    ? Theme.danger
-                                    : (root.battery_percent <= 40 ? Theme.warning : Theme.success);
-                            }
-                        }
-                    }
-
-                    if root.has_battery: VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 1px;
-                            height: 36px;
-                            background: Theme.border_subtle;
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: end;
-
-                        VerticalLayout {
-                            alignment: center;
-                            if !root.phone_connected: PrimaryGradientButton {
-                                btn_height: 38px;
-                                text: "Reconnect";
-                                clicked => { root.reconnect_phone(); }
-                            }
-
-                            if root.phone_connected: SecondaryButton {
-                                btn_height: 38px;
-                                text: "Disconnect";
-                                clicked => { root.disconnect_phone(); }
-                            }
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-                            SecondaryButton {
-                                btn_height: 38px;
-                                text: "Switch";
-                                clicked => { root.switch_phone(); }
-                            }
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-                            IconActionButton {
-                                btn_size: 38px;
-                                icon_commands: "M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15";
-                                clicked => { root.refresh_phone(); }
+                                text: root.has_battery ? "~\{root.battery_percent}%" : "";
+                                color: Theme.text_muted;
+                                font-size: 11.5px;
+                                font-weight: 700;
                             }
                         }
                     }
                 }
             }
-        }
 
-        // Sleek Now Playing Media Bar (Live AVRCP)
-        Rectangle {
-            height: 88px;
-            vertical-stretch: 0;
-            border-radius: 18px;
-            background: Theme.bg_card;
-            border-width: 1px;
-            border-color: Theme.border_subtle;
-            drop-shadow-blur: 16px;
-            drop-shadow-color: Theme.card_shadow_color;
-            drop-shadow-offset-y: 4px;
+            // CARD 2: MEDIA WIDGET BOX (opens dedicated Media tab)
+            Rectangle {
+                min-width: 0px;
+                preferred-width: 0px;
+                horizontal-stretch: 1;
+                border-radius: 22px;
+                background: Theme.bg_card;
+                border-width: 1px;
+                border-color: Theme.border_subtle;
+                drop-shadow-blur: 20px;
+                drop-shadow-color: Theme.card_shadow_color;
+                drop-shadow-offset-y: 6px;
+                clip: true;
 
-            HorizontalLayout {
-                padding-left: 22px;
-                padding-right: 22px;
-                spacing: 16px;
-                alignment: space-between;
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: 2px;
+                    background: Theme.logo_gradient;
+                }
 
-                HorizontalLayout {
-                    spacing: 14px;
-                    horizontal-stretch: 1;
+                VerticalLayout {
+                    padding: 24px;
+                    spacing: 16px;
+                    alignment: space-between;
 
-                    VerticalLayout {
-                        alignment: center;
+                    HorizontalLayout {
+                        alignment: space-between;
+
+                        Text {
+                            text: "Now Playing";
+                            color: Theme.text_primary;
+                            font-size: 18px;
+                            font-weight: 800;
+                            vertical-alignment: center;
+                        }
+
                         Rectangle {
-                            width: 46px;
-                            height: 46px;
-                            border-radius: 13px;
-                            background: root.media_status == "playing"
-                                ? Theme.accent.transparentize(0.84)
-                                : Theme.bg_card_secondary;
-                            border-width: 1px;
-                            border-color: root.media_status == "playing"
-                                ? Theme.accent.transparentize(0.55)
-                                : Theme.border_subtle;
+                            height: 28px;
+                            border-radius: 8px;
+                            background: open_media.has-hover ? Theme.bg_card_secondary : transparent;
+                            animate background { duration: 140ms; }
+
+                            open_media := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open_tab(1); }
+                            }
 
                             HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 8px;
+                                spacing: 4px;
                                 alignment: center;
+
+                                Text {
+                                    text: "Open Player";
+                                    color: open_media.has-hover ? Theme.accent : Theme.text_secondary;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+
                                 VerticalLayout {
                                     alignment: center;
                                     SvgIcon {
-                                        commands: "M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z";
-                                        stroke_color: root.media_status == "playing" ? Theme.accent : Theme.text_muted;
-                                        size: 20px;
+                                        commands: "M9 5l7 7-7 7";
+                                        stroke_color: open_media.has-hover ? Theme.accent : Theme.text_muted;
+                                        size: 13px;
                                     }
                                 }
                             }
                         }
                     }
 
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 3px;
-                        horizontal-stretch: 1;
+                    HorizontalLayout {
+                        spacing: 18px;
+                        alignment: space-between;
 
-                        Text {
-                            text: root.has_media && root.media_title != ""
-                                ? root.media_title
-                                : "Nothing playing";
-                            color: Theme.text_primary;
-                            font-size: 15px;
-                            font-weight: 700;
-                            overflow: elide;
+                        HorizontalLayout {
+                            spacing: 16px;
+                            horizontal-stretch: 1;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 72px;
+                                    height: 72px;
+                                    border-radius: 16px;
+                                    background: root.media_status == "playing"
+                                        ? Theme.logo_gradient
+                                        : Theme.bg_card_secondary;
+                                    border-width: 1px;
+                                    border-color: root.media_status == "playing"
+                                        ? Theme.btn_top_light_border
+                                        : Theme.border_subtle;
+                                    drop-shadow-blur: root.media_status == "playing" ? 18px : 0px;
+                                    drop-shadow-color: root.media_status == "playing" ? Theme.accent_glow : transparent;
+
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            SvgIcon {
+                                                commands: "M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z";
+                                                stroke_color: root.media_status == "playing" ? #ffffff : Theme.text_muted;
+                                                size: 28px;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                spacing: 4px;
+
+                                Text {
+                                    text: root.has_media && root.media_title != ""
+                                        ? root.media_title
+                                        : "Nothing playing";
+                                    color: Theme.text_primary;
+                                    font-size: 17px;
+                                    font-weight: 800;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: root.has_media
+                                        ? (root.media_artist != ""
+                                            ? root.media_artist
+                                            : (root.media_status == "playing" ? "Playing on phone" : "Paused"))
+                                        : "Play audio on your phone";
+                                    color: Theme.text_secondary;
+                                    font-size: 12.5px;
+                                    overflow: elide;
+                                }
+                            }
                         }
 
-                        Text {
-                            text: root.has_media
-                                ? (root.media_artist != ""
-                                    ? root.media_artist
-                                    : (root.media_status == "playing" ? "Playing on phone" : "Paused"))
-                                : "Media controls appear when audio plays";
-                            color: Theme.text_muted;
-                            font-size: 12px;
-                            font-weight: 500;
-                            overflow: elide;
-                        }
-                    }
-                }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: end;
 
-                // Crisp SVG Transport Controls
-                HorizontalLayout {
-                    spacing: 10px;
-                    alignment: end;
+                            VerticalLayout {
+                                alignment: center;
+                                CircleIconButton {
+                                    btn_size: 40px;
+                                    enabled: root.phone_connected && root.has_media;
+                                    icon_commands: "M19 20L9 12l10-8v16zM5 19V5";
+                                    clicked => { root.media_command("previous"); }
+                                }
+                            }
 
-                    VerticalLayout {
-                        alignment: center;
-                        IconActionButton {
-                            btn_size: 38px;
-                            enabled: root.phone_connected && root.has_media;
-                            icon_commands: "M19 20L9 12l10-8v16zM5 19V5";
-                            clicked => { root.media_command("previous"); }
-                        }
-                    }
+                            VerticalLayout {
+                                alignment: center;
+                                CircleIconButton {
+                                    btn_size: 48px;
+                                    primary: true;
+                                    enabled: root.phone_connected && root.has_media;
+                                    icon_commands: root.media_status == "playing"
+                                        ? "M10 4H6v16h4V4zm8 0h-4v16h4V4z"
+                                        : "M8 5v14l11-7z";
+                                    clicked => {
+                                        root.media_command(root.media_status == "playing" ? "pause" : "play");
+                                    }
+                                }
+                            }
 
-                    VerticalLayout {
-                        alignment: center;
-                        IconActionButton {
-                            btn_size: 44px;
-                            primary: true;
-                            enabled: root.phone_connected && root.has_media;
-                            icon_commands: root.media_status == "playing"
-                                ? "M10 4H6v16h4V4zm8 0h-4v16h4V4z"
-                                : "M8 5v14l11-7z";
-                            clicked => {
-                                root.media_command(root.media_status == "playing" ? "pause" : "play");
+                            VerticalLayout {
+                                alignment: center;
+                                CircleIconButton {
+                                    btn_size: 40px;
+                                    enabled: root.phone_connected && root.has_media;
+                                    icon_commands: "M5 4l10 8-10 8V4zM19 5v14";
+                                    clicked => { root.media_command("next"); }
+                                }
                             }
                         }
                     }
 
-                    VerticalLayout {
-                        alignment: center;
-                        IconActionButton {
-                            btn_size: 38px;
-                            enabled: root.phone_connected && root.has_media;
-                            icon_commands: "M5 4l10 8-10 8V4zM19 5v14";
-                            clicked => { root.media_command("next"); }
+                    Rectangle {
+                        height: 4px;
+                        border-radius: 2px;
+                        background: Theme.bg_input;
+                        clip: true;
+
+                        if root.has_media: Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: root.media_status == "playing" ? parent.width * 0.58 : parent.width * 0.25;
+                            height: 100%;
+                            border-radius: 2px;
+                            background: Theme.logo_gradient;
+                            animate width { duration: 240ms; easing: ease-out; }
                         }
                     }
                 }
             }
         }
 
-        // Clean 2x2 Feature Grid
-        VerticalLayout {
-            spacing: 14px;
+        // BOTTOM ROW: Full-Width Notifications Card
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 280px;
+            border-radius: 22px;
+            background: Theme.bg_card;
+            border-width: 1px;
+            border-color: Theme.border_subtle;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: Theme.card_shadow_color;
+            drop-shadow-offset-y: 6px;
 
-            HorizontalLayout {
-                spacing: 14px;
+            VerticalLayout {
+                padding: 24px;
+                spacing: 16px;
 
-                HomeModuleCard {
-                    horizontal-stretch: 1;
-                    title: "Calls";
-                    subtitle: "Dial, answer, and manage calls";
-                    icon_commands: "M3 5a2 2 0 012-2h3.28a1 1 0 01.948.684l1.498 4.493a1 1 0 01-.502 1.21l-2.257 1.13a11.042 11.042 0 005.516 5.516l1.13-2.257a1 1 0 011.21-.502l4.493 1.498a1 1 0 01.684.949V19a2 2 0 01-2 2h-1C9.716 21 3 14.284 3 6V5z";
-                    clicked => { root.open_tab(1); }
+                HorizontalLayout {
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            SvgIcon {
+                                commands: "M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9";
+                                stroke_color: Theme.accent;
+                                size: 19px;
+                            }
+                        }
+                        Text {
+                            text: "Notifications";
+                            color: Theme.text_primary;
+                            font-size: 18px;
+                            font-weight: 800;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Text {
+                        text: root.notifications.length == 0
+                            ? "All caught up"
+                            : "\{root.notifications.length} recent";
+                        color: Theme.text_muted;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
                 }
 
-                HomeModuleCard {
-                    horizontal-stretch: 1;
-                    title: "Messages";
-                    subtitle: "Read and reply to SMS";
-                    icon_commands: "M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z";
-                    clicked => { root.open_tab(2); }
-                }
-            }
-
-            HorizontalLayout {
-                spacing: 14px;
-
-                HomeModuleCard {
-                    horizontal-stretch: 1;
-                    title: "Contacts";
-                    subtitle: "Browse contacts and call history";
-                    icon_commands: "M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z";
-                    clicked => { root.open_tab(3); }
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border_subtle;
                 }
 
-                HomeModuleCard {
-                    horizontal-stretch: 1;
-                    title: "Files";
-                    subtitle: "Send and receive files";
-                    icon_commands: "M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z";
-                    clicked => { root.open_tab(4); }
+                if root.notifications.length == 0: VerticalLayout {
+                    vertical-stretch: 1;
+                    alignment: center;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 54px;
+                            height: 54px;
+                            border-radius: 16px;
+                            background: Theme.bg_card_secondary;
+                            border-width: 1px;
+                            border-color: Theme.border_subtle;
+
+                            HorizontalLayout {
+                                alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
+                                    SvgIcon {
+                                        commands: "M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9";
+                                        stroke_color: Theme.text_muted;
+                                        size: 24px;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "No new notifications";
+                        color: Theme.text_primary;
+                        font-size: 15.5px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: "Incoming calls, SMS messages, and phone alerts will appear here.";
+                        color: Theme.text_muted;
+                        font-size: 12.5px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if root.notifications.length > 0: ScrollView {
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 10px;
+                        padding-right: 4px;
+
+                        for notif in root.notifications: Rectangle {
+                            vertical-stretch: 0;
+                            border-radius: 14px;
+                            background: Theme.bg_card_secondary;
+                            border-width: 1px;
+                            border-color: Theme.border_subtle;
+
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 4px;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text {
+                                        text: notif.source;
+                                        color: Theme.accent;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                    }
+                                    Text {
+                                        text: notif.time_text;
+                                        color: Theme.text_muted;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                    }
+                                }
+
+                                Text {
+                                    text: notif.title;
+                                    color: Theme.text_primary;
+                                    font-size: 13.5px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: notif.body;
+                                    color: Theme.text_secondary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

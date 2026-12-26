@@ -155,29 +155,45 @@ component BtDeviceCandidateRow {
                         border-width: 1px;
                         border-color: Theme.border_subtle;
 
-                        HorizontalLayout {
+                        if root.device.is_phone: Rectangle {
+                            x: (parent.width - 15px) / 2;
+                            y: (parent.height - 24px) / 2;
+                            width: 15px;
+                            height: 24px;
+                            border-radius: 4px;
+                            background: Theme.accent.transparentize(0.78);
+                            border-width: 1.6px;
+                            border-color: Theme.accent;
+
+                            Rectangle {
+                                x: (parent.width - 5px) / 2;
+                                y: 3px;
+                                width: 5px;
+                                height: 1.8px;
+                                border-radius: 0.9px;
+                                background: Theme.accent;
+                            }
+
+                            Rectangle {
+                                x: (parent.width - 6px) / 2;
+                                y: parent.height - 4.5px;
+                                width: 6px;
+                                height: 1.6px;
+                                border-radius: 0.8px;
+                                background: Theme.accent;
+                            }
+                        }
+
+                        if !root.device.is_phone: HorizontalLayout {
                             alignment: center;
                             VerticalLayout {
                                 alignment: center;
                                 SvgIcon {
-                                    commands: root.device.is_phone
-                                        ? "M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z"
-                                        : "M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2z";
-                                    stroke_color: root.device.is_phone ? Theme.accent : Theme.text_muted;
+                                    commands: "M9 3v2m6-2v2M9 19v2m6-2v2M5 9H3m2 6H3m18-6h-2m2 6h-2M7 19h10a2 2 0 002-2V7a2 2 0 00-2-2H7a2 2 0 00-2 2v10a2 2 0 002 2z";
+                                    stroke_color: Theme.text_muted;
                                     size: 19px;
                                 }
                             }
-                        }
-
-                        if root.device.connected: Rectangle {
-                            x: 31px;
-                            y: 31px;
-                            width: 9px;
-                            height: 9px;
-                            border-radius: 4.5px;
-                            background: Theme.success;
-                            border-width: 2px;
-                            border-color: Theme.bg_card_secondary;
                         }
                     }
                 }
