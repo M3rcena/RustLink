@@ -1,6 +1,12 @@
 # Build artifacts
 /target
 **/*.rs.bk
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.jks
+*.keystore
 
 # Local runtime/test state
 /.rustlink-dev
