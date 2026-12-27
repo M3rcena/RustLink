@@ -64,6 +64,7 @@ class RustLinkService : Service() {
 
     private var mediaController: PhoneMediaController? = null
     private var sessionWakeLock: PowerManager.WakeLock? = null
+    private var lastNotificationText: String? = null
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -246,12 +247,8 @@ class RustLinkService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Keep the foreground Bluetooth link alive when the user minimizes or
-        // swipes RustLink away from Recents.
-        val saved = SavedPcStore.load(applicationContext)
-        if (saved != null && !RustLinkState.uiState.value.userDisconnected && activeSession == null) {
-            reconnectSaved(applicationContext, saved)
-        }
+        // Leave an active foreground session untouched when swiped from Recents,
+        // without re-spawning reconnect notifications when the PC is offline.
         super.onTaskRemoved(rootIntent)
     }
 
@@ -300,15 +297,17 @@ class RustLinkService : Service() {
                     val btManager = getSystemService(BluetoothManager::class.java)
                     val adapter = btManager?.adapter
                     if (adapter == null || !adapter.isEnabled) {
-                        if (shouldPair) {
-                            RustLinkState.update {
-                                it.copy(status = ConnectionStatus.Error("Enable Bluetooth on your phone first"))
-                            }
-                            break
+                        RustLinkState.update {
+                            it.copy(
+                                status = if (shouldPair) {
+                                    ConnectionStatus.Error("Enable Bluetooth on your phone first")
+                                } else {
+                                    ConnectionStatus.Disconnected
+                                },
+                                hostTelemetry = null,
+                            )
                         }
-                        updateForegroundNotification("Waiting for Bluetooth to reconnect to ${currentPc.hostName}...")
-                        delay(5_000L)
-                        continue
+                        break
                     }
 
                     // If this saved PC was bonded in OS Bluetooth and the user unpaired it
@@ -399,24 +398,30 @@ class RustLinkService : Service() {
                         break
                     }
 
-                    // PC app closed or temporarily unreachable — stay ready and auto-reconnect
-                    // cleanly when RustLink on Linux reopens.
-                    val waitMs = when (retryAttempt++) {
-                        0 -> 2_500L
-                        1 -> 3_500L
-                        2 -> 5_000L
-                        else -> 7_000L
+                    // PC app closed or out of range: try a brief reconnect window (~37s)
+                    // so quick PC app restarts reconnect automatically, then stop cleanly
+                    // and clear the notification instead of staying stuck "Waiting..." all day.
+                    if (retryAttempt >= MAX_RECONNECT_ATTEMPTS) {
+                        RustLinkState.update {
+                            it.copy(
+                                status = ConnectionStatus.Disconnected,
+                                hostTelemetry = null,
+                            )
+                        }
+                        break
                     }
+                    val waitMs = RECONNECT_BACKOFF_MS[retryAttempt++]
                     RustLinkState.update {
                         it.copy(
                             status = ConnectionStatus.Connecting(currentPc.hostName),
                             hostTelemetry = null,
                         )
                     }
-                    updateForegroundNotification("Waiting for ${currentPc.hostName}...")
+                    updateForegroundNotification("Reconnecting to ${currentPc.hostName}...")
                     delay(waitMs)
                 }
             } finally {
+                lastNotificationText = null
                 activeSession?.close()
                 activeSession = null
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -702,6 +707,7 @@ class RustLinkService : Service() {
     }
 
     private fun startForegroundCompat(text: String) {
+        lastNotificationText = text
         val notification = buildNotification(text)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
@@ -715,6 +721,9 @@ class RustLinkService : Service() {
     }
 
     private fun updateForegroundNotification(text: String) {
+        // Avoid re-posting identical notification text so dismissing it stays dismissed.
+        if (text == lastNotificationText) return
+        lastNotificationText = text
         val mgr = getSystemService(NotificationManager::class.java) ?: return
         mgr.notify(NOTIFICATION_ID, buildNotification(text))
     }
@@ -722,6 +731,8 @@ class RustLinkService : Service() {
     companion object {
         private const val CHANNEL_ID = "rustlink_connection"
         private const val NOTIFICATION_ID = 17160
+        private val RECONNECT_BACKOFF_MS = longArrayOf(2_500L, 4_000L, 6_000L, 10_000L, 15_000L)
+        private val MAX_RECONNECT_ATTEMPTS = RECONNECT_BACKOFF_MS.size
 
         const val ACTION_CONNECT = "io.rustlink.android.action.CONNECT"
         const val ACTION_DISCONNECT = "io.rustlink.android.action.DISCONNECT"
