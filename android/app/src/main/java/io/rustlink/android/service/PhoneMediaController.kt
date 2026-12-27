@@ -12,6 +12,7 @@ import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import io.rustlink.android.protocol.MediaState
 import java.io.ByteArrayOutputStream
@@ -172,7 +173,19 @@ class PhoneMediaController(
             ?.trim().orEmpty()
         val album = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM)?.trim().orEmpty()
         val duration = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
-        val position = pb?.position?.coerceAtLeast(0L) ?: 0L
+        val rawPosition = pb?.position?.coerceAtLeast(0L) ?: 0L
+        val extrapolatedPosition = if (pb != null && isPlaying(pb) && pb.lastPositionUpdateTime > 0L) {
+            val deltaMs = (SystemClock.elapsedRealtime() - pb.lastPositionUpdateTime).coerceAtLeast(0L)
+            val speed = if (pb.playbackSpeed > 0f) pb.playbackSpeed else 1f
+            rawPosition + (deltaMs * speed).toLong()
+        } else {
+            rawPosition
+        }
+        val position = if (duration > 0L) {
+            extrapolatedPosition.coerceIn(0L, duration)
+        } else {
+            extrapolatedPosition.coerceAtLeast(0L)
+        }
 
         val appName = runCatching {
             val info = context.packageManager.getApplicationInfo(primary.packageName, 0)

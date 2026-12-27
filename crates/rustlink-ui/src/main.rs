@@ -36,7 +36,7 @@ use rustlink_protocol::{
     CallDirection, CallLogEntry, DeviceId, MediaState, PhoneNotification, SmsThread,
 };
 use rustlinkd::DaemonHandle;
-use slint::{ComponentHandle, Image, ModelRc, VecModel, Weak};
+use slint::{ComponentHandle, Image, ModelRc, Timer, TimerMode, VecModel, Weak};
 use tracing_subscriber::EnvFilter;
 
 use crate::backend::{
@@ -72,6 +72,25 @@ struct BootResult {
     error: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct MediaClockAnchor {
+    base_position_ms: u64,
+    duration_ms: u64,
+    anchored_at: Instant,
+    playing: bool,
+}
+
+impl Default for MediaClockAnchor {
+    fn default() -> Self {
+        Self {
+            base_position_ms: 0,
+            duration_ms: 0,
+            anchored_at: Instant::now(),
+            playing: false,
+        }
+    }
+}
+
 struct UiContext {
     rt: tokio::runtime::Handle,
     socket_path: PathBuf,
@@ -79,6 +98,7 @@ struct UiContext {
     scan_owned_by_ui: Arc<AtomicBool>,
     last_qr_uri: Arc<Mutex<String>>,
     icon_cache: Arc<Mutex<SlintIconCache>>,
+    media_clock: Arc<Mutex<MediaClockAnchor>>,
     last_refresh_at: Arc<Mutex<Option<Instant>>>,
     trailing_refresh_scheduled: Arc<AtomicBool>,
     events: Arc<Mutex<VecDeque<EventRow>>>,
@@ -94,10 +114,13 @@ impl UiContext {
         let show_all = self.show_all_bt_devices.load(Ordering::Relaxed);
         let qr_cache = Arc::clone(&self.last_qr_uri);
         let icon_cache = Arc::clone(&self.icon_cache);
+        let media_clock = Arc::clone(&self.media_clock);
         let weak = self.main_weak.clone();
         self.rt.spawn(async move {
             match fetch_snapshot(&sock).await {
-                Ok(snap) => apply_snapshot_on_ui(weak, snap, show_all, qr_cache, icon_cache),
+                Ok(snap) => {
+                    apply_snapshot_on_ui(weak, snap, show_all, qr_cache, icon_cache, media_clock);
+                }
                 Err(err) => set_notice_on_ui(weak, err, true),
             }
         });
@@ -141,13 +164,21 @@ impl UiContext {
         let show_all = self.show_all_bt_devices.load(Ordering::Relaxed);
         let qr_cache = Arc::clone(&self.last_qr_uri);
         let icon_cache = Arc::clone(&self.icon_cache);
+        let media_clock = Arc::clone(&self.media_clock);
         let weak = self.main_weak.clone();
         self.rt.spawn(async move {
             match send_ipc(&sock, IpcRequest::BtScan { enabled: true }).await {
                 Ok(_) => {
                     scan_flag.store(true, Ordering::Relaxed);
                     if let Ok(snap) = fetch_snapshot(&sock).await {
-                        apply_snapshot_on_ui(weak, snap, show_all, qr_cache, icon_cache);
+                        apply_snapshot_on_ui(
+                            weak,
+                            snap,
+                            show_all,
+                            qr_cache,
+                            icon_cache,
+                            media_clock,
+                        );
                     }
                 }
                 Err(err) => set_notice_on_ui(weak, err, true),
@@ -160,6 +191,7 @@ impl UiContext {
         let show_all = self.show_all_bt_devices.load(Ordering::Relaxed);
         let qr_cache = Arc::clone(&self.last_qr_uri);
         let icon_cache = Arc::clone(&self.icon_cache);
+        let media_clock = Arc::clone(&self.media_clock);
         let weak = self.main_weak.clone();
         self.rt.spawn(async move {
             match send_ipc(&sock, req).await {
@@ -168,7 +200,14 @@ impl UiContext {
                         set_notice_on_ui(weak.clone(), summarize_ipc_response(&resp), false);
                     }
                     if let Ok(snap) = fetch_snapshot(&sock).await {
-                        apply_snapshot_on_ui(weak, snap, show_all, qr_cache, icon_cache);
+                        apply_snapshot_on_ui(
+                            weak,
+                            snap,
+                            show_all,
+                            qr_cache,
+                            icon_cache,
+                            media_clock,
+                        );
                     }
                 }
                 Err(err) => set_notice_on_ui(weak, err, true),
@@ -367,6 +406,7 @@ fn run_main_window(
 
     let last_qr_uri = Arc::new(Mutex::new(String::new()));
     let icon_cache = Arc::new(Mutex::new(SlintIconCache::default()));
+    let media_clock = Arc::new(Mutex::new(MediaClockAnchor::default()));
     let should_auto_scan = initial_snapshot
         .as_ref()
         .is_some_and(|s| s.linked_phone.is_none() && s.bt_status.is_some());
@@ -374,7 +414,14 @@ fn run_main_window(
     main_win.set_embedded_daemon(embedded_daemon);
     main_win.set_local_socket_path(socket_path.display().to_string().into());
     if let Some(snap) = initial_snapshot {
-        apply_snapshot_direct(&main_win, &snap, false, &last_qr_uri, &icon_cache);
+        apply_snapshot_direct(
+            &main_win,
+            &snap,
+            false,
+            &last_qr_uri,
+            &icon_cache,
+            &media_clock,
+        );
     }
     if let Some(err) = initial_error {
         main_win.set_notice_text(err.into());
@@ -388,6 +435,7 @@ fn run_main_window(
         scan_owned_by_ui,
         last_qr_uri,
         icon_cache,
+        media_clock: Arc::clone(&media_clock),
         last_refresh_at: Arc::new(Mutex::new(None)),
         trailing_refresh_scheduled: Arc::new(AtomicBool::new(false)),
         events: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_EVENT_LOG))),
@@ -397,6 +445,31 @@ fn run_main_window(
     wire_shell_callbacks(&main_win, &ctx);
     wire_bluetooth_callbacks(&main_win, &ctx);
     spawn_event_subscriber(Arc::clone(&ctx));
+
+    // Smoothly advance the live media progress bar & timestamp clock on the UI
+    // thread while a track is playing (zero extra Bluetooth/IPC traffic).
+    let media_timer = Timer::default();
+    let timer_weak = main_win.as_weak();
+    let timer_clock = Arc::clone(&media_clock);
+    media_timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
+        let Ok(anchor) = timer_clock.lock() else {
+            return;
+        };
+        if !anchor.playing || anchor.duration_ms == 0 {
+            return;
+        }
+        let elapsed_ms = u64::try_from(anchor.anchored_at.elapsed().as_millis()).unwrap_or(0);
+        let current_ms = anchor
+            .base_position_ms
+            .saturating_add(elapsed_ms)
+            .min(anchor.duration_ms);
+        let ratio = progress_ratio(current_ms, anchor.duration_ms);
+        if let Some(w) = timer_weak.upgrade() {
+            w.set_linked_media_progress(ratio);
+            w.set_linked_media_position_text(format_media_clock(current_ms).into());
+            w.set_linked_media_duration_text(format_media_clock(anchor.duration_ms).into());
+        }
+    });
 
     // Automatically begin Bluetooth discovery on first start until a phone is chosen.
     if should_auto_scan {
@@ -494,6 +567,7 @@ fn wire_link_phone_callback(win: &MainWindow, ctx: &Arc<UiContext>) {
         let show_all = c.show_all_bt_devices.load(Ordering::Relaxed);
         let qr_cache = Arc::clone(&c.last_qr_uri);
         let icon_cache = Arc::clone(&c.icon_cache);
+        let media_clock = Arc::clone(&c.media_clock);
         let scan_flag = Arc::clone(&c.scan_owned_by_ui);
         let weak = c.main_weak.clone();
 
@@ -511,7 +585,14 @@ fn wire_link_phone_callback(win: &MainWindow, ctx: &Arc<UiContext>) {
                     set_linking_state_on_ui(weak.clone(), false, String::new());
                     set_notice_on_ui(weak.clone(), summarize_ipc_response(&resp), false);
                     if let Ok(snap) = fetch_snapshot(&sock).await {
-                        apply_snapshot_on_ui(weak.clone(), snap, show_all, qr_cache, icon_cache);
+                        apply_snapshot_on_ui(
+                            weak.clone(),
+                            snap,
+                            show_all,
+                            qr_cache,
+                            icon_cache,
+                            media_clock,
+                        );
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(w) = weak.upgrade() {
                                 w.set_active_tab(0);
@@ -556,6 +637,7 @@ fn wire_linked_phone_actions(win: &MainWindow, ctx: &Arc<UiContext>) {
         let show_all = c.show_all_bt_devices.load(Ordering::Relaxed);
         let qr_cache = Arc::clone(&c.last_qr_uri);
         let icon_cache = Arc::clone(&c.icon_cache);
+        let media_clock = Arc::clone(&c.media_clock);
         let weak = c.main_weak.clone();
         let c_inner = Arc::clone(&c);
         c.rt.spawn(async move {
@@ -567,7 +649,14 @@ fn wire_linked_phone_actions(win: &MainWindow, ctx: &Arc<UiContext>) {
                         false,
                     );
                     if let Ok(snap) = fetch_snapshot(&sock).await {
-                        apply_snapshot_on_ui(weak, snap, show_all, qr_cache, icon_cache);
+                        apply_snapshot_on_ui(
+                            weak,
+                            snap,
+                            show_all,
+                            qr_cache,
+                            icon_cache,
+                            media_clock,
+                        );
                     }
                     c_inner.start_bt_discovery();
                 }
@@ -737,10 +826,18 @@ fn apply_snapshot_on_ui(
     show_all_bt_devices: bool,
     last_qr_uri: Arc<Mutex<String>>,
     icon_cache: Arc<Mutex<SlintIconCache>>,
+    media_clock: Arc<Mutex<MediaClockAnchor>>,
 ) {
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(win) = weak.upgrade() {
-            apply_snapshot_direct(&win, &snap, show_all_bt_devices, &last_qr_uri, &icon_cache);
+            apply_snapshot_direct(
+                &win,
+                &snap,
+                show_all_bt_devices,
+                &last_qr_uri,
+                &icon_cache,
+                &media_clock,
+            );
         }
     });
 }
@@ -751,6 +848,7 @@ fn apply_snapshot_direct(
     show_all_bt_devices: bool,
     last_qr_uri: &Arc<Mutex<String>>,
     icon_cache: &Arc<Mutex<SlintIconCache>>,
+    media_clock: &Arc<Mutex<MediaClockAnchor>>,
 ) {
     let st = &snap.status;
     win.set_daemon_online(true);
@@ -786,6 +884,7 @@ fn apply_snapshot_direct(
         snap.peer_media.as_ref(),
         st.connected_peers > 0,
         icon_cache,
+        media_clock,
     );
     apply_notifications(win, &snap.notifications, icon_cache);
     apply_calls(win, &snap.calls);
@@ -929,6 +1028,7 @@ fn apply_linked_phone(
     peer_media: Option<&MediaState>,
     companion_connected: bool,
     icon_cache: &Arc<Mutex<SlintIconCache>>,
+    media_clock: &Arc<Mutex<MediaClockAnchor>>,
 ) {
     let Some(info) = linked else {
         win.set_is_phone_linked(false);
@@ -937,6 +1037,7 @@ fn apply_linked_phone(
         win.set_linked_phone_connected(false);
         win.set_linked_battery_exact(false);
         win.set_linked_battery_charging(false);
+        clear_linked_media(win, media_clock);
         return;
     };
 
@@ -968,7 +1069,13 @@ fn apply_linked_phone(
                 .into(),
         );
 
-        apply_linked_media(win, peer_media, live.media.as_ref(), icon_cache);
+        apply_linked_media(
+            win,
+            peer_media,
+            live.media.as_ref(),
+            icon_cache,
+            media_clock,
+        );
         apply_linked_profiles(win, &live.profiles);
     } else {
         win.set_linked_phone_name(info.name.as_str().into());
@@ -980,7 +1087,7 @@ fn apply_linked_phone(
         win.set_linked_battery_exact(exact_pct.is_some());
         win.set_linked_battery_charging(exact_charging.unwrap_or(false));
         win.set_linked_rssi_text(String::new().into());
-        apply_linked_media(win, peer_media, None, icon_cache);
+        apply_linked_media(win, peer_media, None, icon_cache, media_clock);
         apply_linked_profiles(win, &[]);
     }
 }
@@ -1131,7 +1238,10 @@ fn clean_media_field(v: Option<&str>) -> &str {
     }
 }
 
-fn clear_linked_media(win: &MainWindow) {
+fn clear_linked_media(win: &MainWindow, media_clock: &Arc<Mutex<MediaClockAnchor>>) {
+    if let Ok(mut anchor) = media_clock.lock() {
+        *anchor = MediaClockAnchor::default();
+    }
     win.set_linked_has_media(false);
     win.set_linked_media_status("idle".into());
     win.set_linked_media_title(String::new().into());
@@ -1145,11 +1255,103 @@ fn clear_linked_media(win: &MainWindow) {
     win.set_linked_media_duration_text(String::new().into());
 }
 
+fn progress_ratio(position_ms: u64, duration_ms: u64) -> f32 {
+    if duration_ms == 0 {
+        return 0.0;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let ratio = (position_ms as f64 / duration_ms as f64).clamp(0.0, 1.0);
+    #[allow(clippy::cast_possible_truncation)]
+    let ratio_f32 = ratio as f32;
+    ratio_f32
+}
+
 fn format_media_clock(ms: u64) -> String {
     let total_secs = ms / 1000;
-    let mins = total_secs / 60;
+    let hours = total_secs / 3600;
+    let mins = (total_secs % 3600) / 60;
     let secs = total_secs % 60;
-    format!("{mins}:{secs:02}")
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins}:{secs:02}")
+    }
+}
+
+fn apply_companion_media(
+    win: &MainWindow,
+    pm: &MediaState,
+    icon_cache: &Arc<Mutex<SlintIconCache>>,
+    media_clock: &Arc<Mutex<MediaClockAnchor>>,
+) {
+    let status = pm.status.as_str();
+    let display_title = if pm.title.is_empty() && status == "playing" {
+        if pm.app_name.is_empty() {
+            "Phone Media"
+        } else {
+            pm.app_name.as_str()
+        }
+    } else {
+        pm.title.as_str()
+    };
+    let artist = if pm.artist.is_empty() {
+        pm.app_name.as_str()
+    } else {
+        pm.artist.as_str()
+    };
+    let decoded_art = pm.artwork_png.as_deref().and_then(|b64| {
+        let key = format!("media:{}|{}|{}", pm.app_name, pm.title, b64.len());
+        icon_cache
+            .lock()
+            .ok()
+            .and_then(|mut cache| cache.image_for(&key, b64))
+    });
+    let is_playing = status == "playing";
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let live_pos = if is_playing && pm.timestamp_ms > 0 && now_ms > pm.timestamp_ms {
+        let delta = now_ms.saturating_sub(pm.timestamp_ms);
+        let advanced = pm.position_ms.saturating_add(delta);
+        if pm.duration_ms > 0 {
+            advanced.min(pm.duration_ms)
+        } else {
+            advanced
+        }
+    } else {
+        pm.position_ms
+    };
+
+    if let Ok(mut anchor) = media_clock.lock() {
+        *anchor = MediaClockAnchor {
+            base_position_ms: live_pos,
+            duration_ms: pm.duration_ms,
+            anchored_at: Instant::now(),
+            playing: is_playing,
+        };
+    }
+
+    let (progress, pos_text, dur_text) = if pm.duration_ms > 0 {
+        (
+            progress_ratio(live_pos, pm.duration_ms),
+            format_media_clock(live_pos),
+            format_media_clock(pm.duration_ms),
+        )
+    } else {
+        (0.0, String::new(), String::new())
+    };
+
+    win.set_linked_has_media(true);
+    win.set_linked_media_status(status.into());
+    win.set_linked_media_title(display_title.into());
+    win.set_linked_media_artist(artist.into());
+    win.set_linked_media_album(pm.album.as_str().into());
+    win.set_linked_media_app(pm.app_name.as_str().into());
+    win.set_linked_has_media_artwork(decoded_art.is_some());
+    win.set_linked_media_artwork(decoded_art.unwrap_or_default());
+    win.set_linked_media_progress(progress);
+    win.set_linked_media_position_text(pos_text.into());
+    win.set_linked_media_duration_text(dur_text.into());
 }
 
 fn apply_linked_media(
@@ -1157,63 +1359,18 @@ fn apply_linked_media(
     peer_media: Option<&MediaState>,
     bt_media: Option<&rustlink_bluetooth::BtMediaInfo>,
     icon_cache: &Arc<Mutex<SlintIconCache>>,
+    media_clock: &Arc<Mutex<MediaClockAnchor>>,
 ) {
     // Prefer companion MediaSession telemetry (captures phone speaker, earbuds,
     // and Bluetooth audio), falling back to BlueZ AVRCP when companion media is absent.
     if let Some(pm) = peer_media {
         if pm.is_active() {
-            let status = pm.status.as_str();
-            let display_title = if pm.title.is_empty() && status == "playing" {
-                if pm.app_name.is_empty() {
-                    "Phone Media"
-                } else {
-                    pm.app_name.as_str()
-                }
-            } else {
-                pm.title.as_str()
-            };
-            let artist = if pm.artist.is_empty() {
-                pm.app_name.as_str()
-            } else {
-                pm.artist.as_str()
-            };
-            let decoded_art = pm.artwork_png.as_deref().and_then(|b64| {
-                let key = format!("media:{}|{}|{}", pm.app_name, pm.title, b64.len());
-                icon_cache
-                    .lock()
-                    .ok()
-                    .and_then(|mut cache| cache.image_for(&key, b64))
-            });
-            let (progress, pos_text, dur_text) = if pm.duration_ms > 0 {
-                #[allow(clippy::cast_precision_loss)]
-                let ratio = (pm.position_ms as f64 / pm.duration_ms as f64).clamp(0.0, 1.0);
-                #[allow(clippy::cast_possible_truncation)]
-                let ratio_f32 = ratio as f32;
-                (
-                    ratio_f32,
-                    format_media_clock(pm.position_ms),
-                    format_media_clock(pm.duration_ms),
-                )
-            } else {
-                (0.0, String::new(), String::new())
-            };
-
-            win.set_linked_has_media(true);
-            win.set_linked_media_status(status.into());
-            win.set_linked_media_title(display_title.into());
-            win.set_linked_media_artist(artist.into());
-            win.set_linked_media_album(pm.album.as_str().into());
-            win.set_linked_media_app(pm.app_name.as_str().into());
-            win.set_linked_has_media_artwork(decoded_art.is_some());
-            win.set_linked_media_artwork(decoded_art.unwrap_or_else(Image::default));
-            win.set_linked_media_progress(progress);
-            win.set_linked_media_position_text(pos_text.into());
-            win.set_linked_media_duration_text(dur_text.into());
+            apply_companion_media(win, pm, icon_cache, media_clock);
             return;
         }
         // If the companion explicitly reported idle/stopped, clear stale media unless AVRCP is playing.
         if bt_media.and_then(|b| b.status.as_deref()) != Some("playing") {
-            clear_linked_media(win);
+            clear_linked_media(win, media_clock);
             return;
         }
     }
@@ -1223,7 +1380,7 @@ fn apply_linked_media(
         let title = clean_media_field(m.title.as_deref());
         let is_active_playback = status == "playing" || status == "paused";
         if !is_active_playback && title.is_empty() {
-            clear_linked_media(win);
+            clear_linked_media(win, media_clock);
             return;
         }
         let display_title = if title.is_empty() && status == "playing" {
@@ -1231,6 +1388,9 @@ fn apply_linked_media(
         } else {
             title
         };
+        if let Ok(mut anchor) = media_clock.lock() {
+            *anchor = MediaClockAnchor::default();
+        }
         win.set_linked_has_media(true);
         win.set_linked_media_status(status.into());
         win.set_linked_media_title(display_title.into());
@@ -1243,7 +1403,7 @@ fn apply_linked_media(
         win.set_linked_media_position_text(String::new().into());
         win.set_linked_media_duration_text(String::new().into());
     } else {
-        clear_linked_media(win);
+        clear_linked_media(win, media_clock);
     }
 }
 

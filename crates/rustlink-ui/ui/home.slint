@@ -226,6 +226,8 @@ export component HomeView {
     in property <image> media_artwork;
     in property <bool> has_media_artwork: false;
     in property <float> media_progress: 0.0;
+    in property <string> media_position_text: "";
+    in property <string> media_duration_text: "";
 
     // Live notifications feed + Calls & Messages preview feeds
     in property <[NotificationRow]> notifications: [];
@@ -627,22 +629,42 @@ export component HomeView {
                         }
                     }
 
-                    Rectangle {
-                        height: 4px;
-                        border-radius: 2px;
-                        background: Theme.bg_input;
-                        clip: true;
+                    VerticalLayout {
+                        spacing: 6px;
 
-                        if root.has_media && (root.media_status == "playing" || root.media_status == "paused"): Rectangle {
-                            x: 0px;
-                            y: 0px;
-                            width: parent.width * (root.media_progress > 0.0
-                                ? Math.max(0.02, Math.min(1.0, root.media_progress))
-                                : (root.media_status == "playing" ? 0.58 : 0.25));
-                            height: 100%;
+                        Rectangle {
+                            height: 4px;
                             border-radius: 2px;
-                            background: Theme.accent;
-                            animate width { duration: 240ms; easing: ease-out; }
+                            background: Theme.bg_input;
+                            clip: true;
+
+                            if root.has_media && (root.media_status == "playing" || root.media_status == "paused"): Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width * (root.media_duration_text != ""
+                                    ? Math.max(0.0, Math.min(1.0, root.media_progress))
+                                    : (root.media_status == "playing" ? 0.58 : 0.25));
+                                height: 100%;
+                                border-radius: 2px;
+                                background: Theme.accent;
+                                animate width { duration: 240ms; easing: ease-out; }
+                            }
+                        }
+
+                        if root.has_media && root.media_duration_text != "": HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: root.media_position_text;
+                                color: Theme.text_muted;
+                                font-size: 11px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: root.media_duration_text;
+                                color: Theme.text_muted;
+                                font-size: 11px;
+                                font-weight: 600;
+                            }
                         }
                     }
                 }

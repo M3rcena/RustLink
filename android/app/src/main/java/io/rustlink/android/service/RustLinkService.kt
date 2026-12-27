@@ -60,6 +60,9 @@ class RustLinkService : Service() {
     @Volatile
     private var activeSession: RustLinkSession? = null
 
+    @Volatile
+    private var pairingCompletedInSession: Boolean = false
+
     private var mediaController: PhoneMediaController? = null
 
     private val batteryReceiver = object : BroadcastReceiver() {
@@ -255,96 +258,150 @@ class RustLinkService : Service() {
         sessionJob?.cancel()
         activeSession?.close()
         activeSession = null
+        pairingCompletedInSession = !requestPair
 
         sessionJob = scope.launch {
-            RustLinkState.update {
-                it.copy(
-                    savedPc = if (requestPair) it.savedPc else pc,
-                    status = ConnectionStatus.Connecting(pc.hostName),
-                )
-            }
-
-            val btManager = getSystemService(BluetoothManager::class.java)
-            val adapter = btManager?.adapter
-            if (adapter == null || !adapter.isEnabled) {
-                RustLinkState.update {
-                    it.copy(status = ConnectionStatus.Error("Enable Bluetooth on your phone first"))
-                }
-                stopSelf()
-                return@launch
-            }
-
-            // If this saved PC was bonded in OS Bluetooth and the user unpaired it
-            // from Android Bluetooth settings, auto-unlink instead of failing connect.
-            if (!requestPair && pc.wasBonded && !isAddressBonded(adapter, pc.btAddress)) {
-                SavedPcStore.clear(applicationContext)
-                RustLinkState.update {
-                    it.copy(
-                        savedPc = null,
-                        status = ConnectionStatus.Disconnected,
-                        userDisconnected = false,
-                        hostTelemetry = null,
-                    )
-                }
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                return@launch
-            }
+            var currentPc = pc
+            var shouldPair = requestPair
+            var retryAttempt = 0
 
             try {
-                val identity = DeviceIdentityStore.loadOrCreate(applicationContext)
-                val conn = BtTlsClient.connect(
-                    adapter = adapter,
-                    btAddress = pc.btAddress,
-                    serviceUuid = pc.serviceUuid,
-                    identity = identity,
-                    expectedFingerprintHex = pc.pinnedFingerprintHex.takeIf { it.length == 64 },
-                )
-                val session = RustLinkSession(conn, identity)
-                activeSession = session
+                while (isActive) {
+                    if (RustLinkState.uiState.value.userDisconnected) {
+                        break
+                    }
 
-                val remoteInfo = session.sendHello()
-                val updatedPc = pc.copy(
-                    hostName = remoteInfo.name.ifBlank { pc.hostName },
-                    hostDeviceId = remoteInfo.id.ifBlank { pc.hostDeviceId },
-                    pinnedFingerprintHex = session.peerFingerprintHex,
-                    wasBonded = isAddressBonded(adapter, pc.btAddress),
-                )
-
-                if (requestPair) {
-                    session.sendPairRequest()
                     RustLinkState.update {
                         it.copy(
-                            status = ConnectionStatus.AwaitingPairing(
-                                hostName = updatedPc.hostName,
-                                sasCode = session.sasPairingCode,
-                            ),
+                            savedPc = if (shouldPair) it.savedPc else currentPc,
+                            status = ConnectionStatus.Connecting(currentPc.hostName),
                         )
                     }
-                    updateForegroundNotification("Approve code ${session.sasPairingCode} on ${updatedPc.hostName}")
-                } else {
-                    markSessionActive(session, updatedPc)
-                }
 
-                val heartbeatJob = launch {
-                    var seq = 1L
-                    while (isActive) {
-                        delay(20_000)
-                        runCatching { session.sendHeartbeat(seq++) }.onFailure { break }
+                    val btManager = getSystemService(BluetoothManager::class.java)
+                    val adapter = btManager?.adapter
+                    if (adapter == null || !adapter.isEnabled) {
+                        if (shouldPair) {
+                            RustLinkState.update {
+                                it.copy(status = ConnectionStatus.Error("Enable Bluetooth on your phone first"))
+                            }
+                            break
+                        }
+                        updateForegroundNotification("Waiting for Bluetooth to reconnect to ${currentPc.hostName}...")
+                        delay(5_000L)
+                        continue
                     }
-                }
 
-                try {
-                    while (isActive) {
-                        val env = session.readNextEnvelope()
-                        handleEnvelope(session, updatedPc, env.payload.type, env.payload.data)
+                    // If this saved PC was bonded in OS Bluetooth and the user unpaired it
+                    // from Android Bluetooth settings, auto-unlink instead of failing connect.
+                    if (!shouldPair && currentPc.wasBonded && !isAddressBonded(adapter, currentPc.btAddress)) {
+                        SavedPcStore.clear(applicationContext)
+                        RustLinkState.update {
+                            it.copy(
+                                savedPc = null,
+                                status = ConnectionStatus.Disconnected,
+                                userDisconnected = false,
+                                hostTelemetry = null,
+                            )
+                        }
+                        break
                     }
-                } finally {
-                    heartbeatJob.cancel()
-                }
-            } catch (err: Exception) {
-                RustLinkState.update {
-                    it.copy(status = ConnectionStatus.Error(err.message ?: "Bluetooth link closed"))
+
+                    var rejectedDuringPair = false
+                    try {
+                        val identity = DeviceIdentityStore.loadOrCreate(applicationContext)
+                        val conn = BtTlsClient.connect(
+                            adapter = adapter,
+                            btAddress = currentPc.btAddress,
+                            serviceUuid = currentPc.serviceUuid,
+                            identity = identity,
+                            expectedFingerprintHex = currentPc.pinnedFingerprintHex.takeIf { it.length == 64 },
+                        )
+                        val session = RustLinkSession(conn, identity)
+                        activeSession = session
+
+                        val remoteInfo = session.sendHello()
+                        val updatedPc = currentPc.copy(
+                            hostName = remoteInfo.name.ifBlank { currentPc.hostName },
+                            hostDeviceId = remoteInfo.id.ifBlank { currentPc.hostDeviceId },
+                            pinnedFingerprintHex = session.peerFingerprintHex,
+                            wasBonded = isAddressBonded(adapter, currentPc.btAddress),
+                        )
+                        currentPc = updatedPc
+                        retryAttempt = 0
+
+                        if (shouldPair) {
+                            session.sendPairRequest()
+                            RustLinkState.update {
+                                it.copy(
+                                    status = ConnectionStatus.AwaitingPairing(
+                                        hostName = updatedPc.hostName,
+                                        sasCode = session.sasPairingCode,
+                                    ),
+                                )
+                            }
+                            updateForegroundNotification("Approve code ${session.sasPairingCode} on ${updatedPc.hostName}")
+                        } else {
+                            markSessionActive(session, updatedPc)
+                        }
+
+                        val heartbeatJob = launch {
+                            var seq = 1L
+                            while (isActive) {
+                                delay(20_000)
+                                runCatching { session.sendHeartbeat(seq++) }.onFailure { break }
+                            }
+                        }
+
+                        try {
+                            while (isActive) {
+                                val env = session.readNextEnvelope()
+                                handleEnvelope(session, updatedPc, env.payload.type, env.payload.data)
+                                if (pairingCompletedInSession) {
+                                    shouldPair = false
+                                }
+                            }
+                        } finally {
+                            heartbeatJob.cancel()
+                        }
+                    } catch (err: Exception) {
+                        if (shouldPair) {
+                            rejectedDuringPair = true
+                            RustLinkState.update {
+                                it.copy(status = ConnectionStatus.Error(err.message ?: "Bluetooth link closed"))
+                            }
+                        }
+                    } finally {
+                        activeSession?.close()
+                        activeSession = null
+                    }
+
+                    // Stop immediately if pairing failed/rejected, user disconnected, or device was unpaired.
+                    val stateNow = RustLinkState.uiState.value
+                    if (rejectedDuringPair ||
+                        shouldPair ||
+                        stateNow.userDisconnected ||
+                        SavedPcStore.load(applicationContext) == null
+                    ) {
+                        break
+                    }
+
+                    // PC app closed or temporarily unreachable — stay ready and auto-reconnect
+                    // cleanly when RustLink on Linux reopens.
+                    val waitMs = when (retryAttempt++) {
+                        0 -> 2_500L
+                        1 -> 3_500L
+                        2 -> 5_000L
+                        else -> 7_000L
+                    }
+                    RustLinkState.update {
+                        it.copy(
+                            status = ConnectionStatus.Connecting(currentPc.hostName),
+                            hostTelemetry = null,
+                        )
+                    }
+                    updateForegroundNotification("Waiting for ${currentPc.hostName}...")
+                    delay(waitMs)
                 }
             } finally {
                 activeSession?.close()
@@ -356,6 +413,7 @@ class RustLinkService : Service() {
     }
 
     private fun markSessionActive(session: RustLinkSession, pc: SavedPc) {
+        pairingCompletedInSession = true
         SavedPcStore.save(applicationContext, pc)
         RustLinkState.update {
             it.copy(
