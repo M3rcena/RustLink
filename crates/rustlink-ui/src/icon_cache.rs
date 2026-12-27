@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::Cursor;
 
@@ -24,7 +25,7 @@ impl DecodedRgbaIcon {
     }
 }
 
-/// Decodes a base64-encoded PNG icon from a companion notification into RGBA8.
+/// Decodes a base64-encoded PNG icon from a companion notification or media cover into RGBA8.
 pub(crate) fn decode_png_base64(encoded: &str) -> Option<DecodedRgbaIcon> {
     let raw_png = STANDARD.decode(encoded.as_bytes()).ok()?;
     decode_png_bytes(&raw_png)
@@ -90,23 +91,26 @@ fn decode_png_bytes(raw_png: &[u8]) -> Option<DecodedRgbaIcon> {
     })
 }
 
-/// Bounded in-memory cache of decoded Slint app icons keyed by base64 payload.
-#[derive(Debug, Default)]
-pub(crate) struct SlintIconCache {
-    entries: HashMap<String, DecodedRgbaIcon>,
+thread_local! {
+    /// UI-thread cache storing ref-counted `slint::Image` handles directly so
+    /// repeated UI snapshots reuse uploaded textures with zero pixel copies.
+    static UI_IMAGE_CACHE: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
 }
 
-impl SlintIconCache {
-    pub(crate) fn image_for(&mut self, cache_key: &str, base64_png: &str) -> Option<Image> {
-        if let Some(decoded) = self.entries.get(cache_key) {
-            return Some(decoded.to_slint_image());
+/// Returns a cached `slint::Image` for `cache_key`, decoding `base64_png` on miss.
+/// Must be called on the Slint UI thread.
+pub(crate) fn cached_slint_image(cache_key: &str, base64_png: &str) -> Option<Image> {
+    UI_IMAGE_CACHE.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if let Some(img) = map.get(cache_key) {
+            return Some(img.clone());
         }
         let decoded = decode_png_base64(base64_png)?;
         let img = decoded.to_slint_image();
-        if self.entries.len() >= MAX_CACHED_ICONS {
-            self.entries.clear();
+        if map.len() >= MAX_CACHED_ICONS {
+            map.clear();
         }
-        self.entries.insert(cache_key.to_owned(), decoded);
+        map.insert(cache_key.to_owned(), img.clone());
         Some(img)
-    }
+    })
 }

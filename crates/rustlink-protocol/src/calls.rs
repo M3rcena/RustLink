@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::sanitize::clean_text;
+
 /// Maximum number of recent call log entries retained per peer.
 pub const MAX_CALL_LOG_ENTRIES: usize = 50;
 
@@ -48,9 +50,9 @@ pub struct CallLogEntry {
 impl CallLogEntry {
     /// Returns a sanitized copy with control characters stripped and lengths bounded.
     pub fn sanitized(mut self) -> Option<Self> {
-        self.id = clean_field(&self.id, 96);
-        self.name = clean_field(&self.name, 96);
-        self.number = clean_field(&self.number, 48);
+        self.id = clean_text(&self.id, 96, false);
+        self.name = clean_text(&self.name, 96, false);
+        self.number = clean_text(&self.number, 48, false);
         if self.id.is_empty() && self.number.is_empty() && self.name.is_empty() {
             return None;
         }
@@ -66,20 +68,6 @@ impl CallLogEntry {
         }
         Some(self)
     }
-}
-
-fn clean_field(raw: &str, max_bytes: usize) -> String {
-    let mut out = String::with_capacity(raw.len().min(max_bytes));
-    for ch in raw.trim().chars() {
-        if ch.is_control() {
-            continue;
-        }
-        if out.len() + ch.len_utf8() > max_bytes {
-            break;
-        }
-        out.push(ch);
-    }
-    out
 }
 
 #[cfg(test)]

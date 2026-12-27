@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::sanitize::{clean_text, default_true, sanitize_base64};
+
 /// Maximum UTF-8 byte length for a notification identifier (Android `sbn.key` values can exceed 128 bytes).
 pub const MAX_NOTIFICATION_ID_LEN: usize = 512;
 /// Maximum UTF-8 byte length for an app name or package identifier.
@@ -35,19 +37,15 @@ pub struct PhoneNotification {
     pub is_locked: bool,
 }
 
-const fn default_true() -> bool {
-    true
-}
-
 impl PhoneNotification {
     /// Returns a sanitized copy with control characters removed and field sizes bounded.
     pub fn sanitized(mut self) -> Option<Self> {
-        self.id = clean_bounded(&self.id, MAX_NOTIFICATION_ID_LEN, false);
+        self.id = clean_text(&self.id, MAX_NOTIFICATION_ID_LEN, false);
         if self.id.is_empty() {
             return None;
         }
-        self.package_name = clean_bounded(&self.package_name, MAX_NOTIFICATION_APP_LEN, false);
-        self.app_name = clean_bounded(&self.app_name, MAX_NOTIFICATION_APP_LEN, false);
+        self.package_name = clean_text(&self.package_name, MAX_NOTIFICATION_APP_LEN, false);
+        self.app_name = clean_text(&self.app_name, MAX_NOTIFICATION_APP_LEN, false);
         if self.app_name.is_empty() {
             self.app_name = if self.package_name.is_empty() {
                 "Phone".to_owned()
@@ -55,8 +53,8 @@ impl PhoneNotification {
                 self.package_name.clone()
             };
         }
-        self.title = clean_bounded(&self.title, MAX_NOTIFICATION_TITLE_LEN, false);
-        self.body = clean_bounded(&self.body, MAX_NOTIFICATION_BODY_LEN, true);
+        self.title = clean_text(&self.title, MAX_NOTIFICATION_TITLE_LEN, false);
+        self.body = clean_text(&self.body, MAX_NOTIFICATION_BODY_LEN, true);
         if self.is_locked {
             if self.title.is_empty() {
                 self.title.clone_from(&self.app_name);
@@ -65,35 +63,12 @@ impl PhoneNotification {
                 "Content hidden".clone_into(&mut self.body);
             }
         }
-        self.app_icon_png = self.app_icon_png.as_deref().and_then(sanitize_base64_icon);
+        self.app_icon_png = self
+            .app_icon_png
+            .as_deref()
+            .and_then(|s| sanitize_base64(s, MAX_NOTIFICATION_ICON_B64_LEN));
         Some(self)
     }
-}
-
-fn sanitize_base64_icon(raw: &str) -> Option<String> {
-    let compact: String = raw.chars().filter(|ch| !ch.is_ascii_whitespace()).collect();
-    if compact.is_empty() || compact.len() > MAX_NOTIFICATION_ICON_B64_LEN {
-        return None;
-    }
-    let valid_chars = compact
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_'));
-    valid_chars.then_some(compact)
-}
-
-fn clean_bounded(raw: &str, max_bytes: usize, allow_newlines: bool) -> String {
-    let mut out = String::with_capacity(raw.len().min(max_bytes));
-    for ch in raw.trim().chars() {
-        let allowed = !ch.is_control() || (allow_newlines && ch == '\n');
-        if !allowed {
-            continue;
-        }
-        if out.len() + ch.len_utf8() > max_bytes {
-            break;
-        }
-        out.push(ch);
-    }
-    out
 }
 
 #[cfg(test)]

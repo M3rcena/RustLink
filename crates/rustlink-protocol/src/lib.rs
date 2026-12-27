@@ -9,6 +9,7 @@ pub mod media;
 pub mod messages;
 pub mod notifications;
 pub mod packet;
+pub(crate) mod sanitize;
 pub mod telemetry;
 
 pub use calls::{CallDirection, CallLogEntry, MAX_CALL_LOG_ENTRIES};

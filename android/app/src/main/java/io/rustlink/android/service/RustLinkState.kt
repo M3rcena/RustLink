@@ -1,8 +1,12 @@
 package io.rustlink.android.service
 
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
+import android.content.Context
 import io.rustlink.android.protocol.DeviceTelemetry
 import io.rustlink.android.protocol.PhoneNotification
 import io.rustlink.android.protocol.SavedPc
+import io.rustlink.android.protocol.SavedPcStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,10 +50,27 @@ object RustLinkState {
         _uiState.value = transform(_uiState.value)
     }
 
+    /** Clears persisted PC pairing and resets UI back to the Linking screen. */
+    fun clearLinkedPc(context: Context) {
+        SavedPcStore.clear(context)
+        update {
+            it.copy(
+                savedPc = null,
+                status = ConnectionStatus.Disconnected,
+                userDisconnected = false,
+                hostTelemetry = null,
+            )
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun isBtAddressBonded(adapter: BluetoothAdapter, btAddress: String): Boolean = runCatching {
+        adapter.bondedDevices.orEmpty().any { it.address.equals(btAddress, ignoreCase = true) }
+    }.getOrDefault(true)
+
     interface NotificationBridge {
         fun onNotificationPosted(notification: PhoneNotification)
         fun onNotificationRemoved(id: String)
         fun onListenerReady()
-        fun collectActiveNotifications(): List<PhoneNotification>
     }
 }

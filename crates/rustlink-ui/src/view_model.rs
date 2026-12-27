@@ -1,0 +1,571 @@
+use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use rustlink_bluetooth::{BtDeviceInfo, BtProfileCapability, RUSTLINK_BT_SERVICE_UUID};
+use rustlink_core::{DeviceRecord, PairingState, PeerNotification};
+use rustlink_ipc::{LinkedPhoneInfo, PeerTelemetryInfo};
+use rustlink_protocol::{CallDirection, CallLogEntry, MediaState, SmsThread};
+use slint::{Image, ModelRc, VecModel};
+
+use crate::backend::DaemonSnapshot;
+use crate::generated::{
+    BtCandidateRow, CallPreviewRow, FeatureRow, MainWindow, MessagePreviewRow, NotificationRow,
+};
+use crate::icon_cache::cached_slint_image;
+use crate::qr;
+
+thread_local! {
+    static LAST_QR_URI: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// Anchor used by the 500 ms Slint timer to advance track position smoothly
+/// without polling the phone over Bluetooth.
+#[derive(Debug, Clone)]
+pub(crate) struct MediaClockAnchor {
+    pub(crate) base_position_ms: u64,
+    pub(crate) duration_ms: u64,
+    pub(crate) anchored_at: Instant,
+    pub(crate) playing: bool,
+}
+
+impl Default for MediaClockAnchor {
+    fn default() -> Self {
+        Self {
+            base_position_ms: 0,
+            duration_ms: 0,
+            anchored_at: Instant::now(),
+            playing: false,
+        }
+    }
+}
+
+pub(crate) fn apply_snapshot_direct(
+    win: &MainWindow,
+    snap: &DaemonSnapshot,
+    show_all_bt_devices: bool,
+    media_clock: &Arc<Mutex<MediaClockAnchor>>,
+) {
+    let st = &snap.status;
+    let now_ms = now_unix_ms();
+
+    win.set_daemon_online(true);
+    win.set_local_name(st.device_name.as_str().into());
+    win.set_local_device_type(st.device_type.to_string().into());
+    win.set_local_device_id(st.device_id.to_string().into());
+    win.set_local_fingerprint_full(st.fingerprint.to_hex().into());
+    win.set_local_fingerprint_short(st.fingerprint.short_display().into());
+    win.set_local_tcp_addr(st.tcp_addr.to_string().into());
+    win.set_local_discovery_text(
+        st.discovery_port
+            .map_or_else(|| "disabled".to_owned(), |p| format!("UDP :{p}"))
+            .into(),
+    );
+
+    let feat_rows: Vec<FeatureRow> = st
+        .features
+        .iter()
+        .map(|f| FeatureRow {
+            name: f.name.as_str().into(),
+            capability: f.capability.as_str().into(),
+            description: f.description.as_str().into(),
+        })
+        .collect();
+    win.set_features(ModelRc::new(VecModel::from(feat_rows)));
+
+    apply_bt_adapter_and_qr(win, snap);
+    apply_bt_candidates(win, &snap.bt_devices, show_all_bt_devices);
+    apply_linked_phone(
+        win,
+        snap.linked_phone.as_ref(),
+        snap.peer_telemetry.as_ref(),
+        snap.peer_media.as_ref(),
+        st.connected_peers > 0,
+        now_ms,
+        media_clock,
+    );
+    apply_notifications(win, &snap.notifications, now_ms);
+    apply_calls(win, &snap.calls, now_ms);
+    apply_messages(win, &snap.messages, now_ms);
+    apply_pending_pairing(win, &snap.devices);
+}
+
+pub(crate) fn progress_ratio(position_ms: u64, duration_ms: u64) -> f32 {
+    if duration_ms == 0 {
+        return 0.0;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let ratio = (position_ms as f64 / duration_ms as f64).clamp(0.0, 1.0);
+    #[allow(clippy::cast_possible_truncation)]
+    let ratio_f32 = ratio as f32;
+    ratio_f32
+}
+
+pub(crate) fn format_media_clock(ms: u64) -> String {
+    let total_secs = ms / 1000;
+    let hours = total_secs / 3600;
+    let mins = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins}:{secs:02}")
+    }
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn apply_bt_adapter_and_qr(win: &MainWindow, snap: &DaemonSnapshot) {
+    let st = &snap.status;
+    let (bt_addr, uuid) = snap.bt_status.as_ref().map_or_else(
+        || {
+            win.set_bt_available(false);
+            win.set_bt_scanning(false);
+            win.set_bt_adapter_name("Bluetooth Unavailable".into());
+            win.set_bt_adapter_address(String::new().into());
+            win.set_bt_service_uuid(RUSTLINK_BT_SERVICE_UUID.into());
+            ("unavailable", RUSTLINK_BT_SERVICE_UUID)
+        },
+        |bt| {
+            win.set_bt_available(bt.adapter.powered);
+            win.set_bt_scanning(bt.adapter.discovering);
+            win.set_bt_adapter_name(bt.adapter.alias.as_str().into());
+            win.set_bt_adapter_address(bt.adapter.address.as_str().into());
+            win.set_bt_service_uuid(bt.service_uuid.as_str().into());
+            (bt.adapter.address.as_str(), bt.service_uuid.as_str())
+        },
+    );
+
+    let uri = qr::build_pairing_uri(
+        bt_addr,
+        &st.device_name,
+        uuid,
+        &st.device_id.to_string(),
+        &st.fingerprint.to_hex(),
+    );
+
+    LAST_QR_URI.with(|cell| {
+        if cell.borrow().as_str() == uri {
+            return;
+        }
+        if let Some(image) = qr::render_pairing_qr(&uri) {
+            win.set_qr_image(image);
+            win.set_has_qr_image(true);
+            *cell.borrow_mut() = uri;
+        }
+    });
+}
+
+fn apply_bt_candidates(win: &MainWindow, devices: &[BtDeviceInfo], show_all: bool) {
+    win.set_show_all_bt_devices(show_all);
+
+    let mut filtered: Vec<&BtDeviceInfo> =
+        devices.iter().filter(|d| show_all || d.is_phone).collect();
+
+    // Sort phones first, then connected, then paired, then strongest RSSI, then name.
+    filtered.sort_by(|a, b| {
+        b.is_phone
+            .cmp(&a.is_phone)
+            .then_with(|| b.connected.cmp(&a.connected))
+            .then_with(|| b.paired.cmp(&a.paired))
+            .then_with(|| b.rssi.unwrap_or(i16::MIN).cmp(&a.rssi.unwrap_or(i16::MIN)))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+
+    let rows: Vec<BtCandidateRow> = filtered
+        .into_iter()
+        .map(bt_device_to_candidate_row)
+        .collect();
+    win.set_bt_candidates(ModelRc::new(VecModel::from(rows)));
+}
+
+fn bt_device_to_candidate_row(dev: &BtDeviceInfo) -> BtCandidateRow {
+    let device_kind = if dev.is_phone {
+        "Phone"
+    } else {
+        dev.icon.as_deref().unwrap_or("Bluetooth Device")
+    };
+
+    let battery_text = dev
+        .battery_percent
+        .map_or_else(String::new, |pct| format!("{pct}%"));
+    let rssi_text = dev.rssi.map_or_else(String::new, |r| format!("{r} dBm"));
+
+    let profiles_summary = dev
+        .profiles
+        .iter()
+        .copied()
+        .filter_map(short_profile_tag)
+        .take(5)
+        .collect::<Vec<_>>()
+        .join(" · ");
+
+    BtCandidateRow {
+        address: dev.address.to_string().into(),
+        name: dev.name.as_str().into(),
+        device_kind: device_kind.into(),
+        is_phone: dev.is_phone,
+        connected: dev.connected,
+        paired: dev.paired,
+        battery_text: battery_text.into(),
+        rssi_text: rssi_text.into(),
+        profiles_summary: profiles_summary.into(),
+    }
+}
+
+const fn short_profile_tag(cap: BtProfileCapability) -> Option<&'static str> {
+    match cap {
+        BtProfileCapability::HandsFree => Some("Calls"),
+        BtProfileCapability::Audio => Some("Audio"),
+        BtProfileCapability::MediaControl => Some("Media"),
+        BtProfileCapability::PhonebookAccess => Some("Contacts"),
+        BtProfileCapability::MessageAccess => Some("SMS"),
+        BtProfileCapability::ObjectPush => Some("Files"),
+        BtProfileCapability::RustLinkRfcomm => Some("RustLink"),
+        BtProfileCapability::Battery
+        | BtProfileCapability::SerialPort
+        | BtProfileCapability::AppleNotifications
+        | BtProfileCapability::AppleMedia => None,
+    }
+}
+
+fn apply_linked_phone(
+    win: &MainWindow,
+    linked: Option<&LinkedPhoneInfo>,
+    peer_telemetry: Option<&PeerTelemetryInfo>,
+    peer_media: Option<&MediaState>,
+    companion_connected: bool,
+    now_ms: u64,
+    media_clock: &Arc<Mutex<MediaClockAnchor>>,
+) {
+    let Some(info) = linked else {
+        win.set_is_phone_linked(false);
+        win.set_linked_phone_name(String::new().into());
+        win.set_linked_phone_address(String::new().into());
+        win.set_linked_phone_connected(false);
+        win.set_linked_battery_exact(false);
+        win.set_linked_battery_charging(false);
+        clear_linked_media(win, media_clock);
+        return;
+    };
+
+    win.set_is_phone_linked(true);
+    win.set_linked_phone_address(info.address.to_string().into());
+
+    let exact_pct = peer_telemetry.and_then(|p| p.telemetry.battery_percent);
+    let exact_charging = peer_telemetry.and_then(|p| p.telemetry.charging);
+
+    if let Some(live) = &info.live {
+        win.set_linked_phone_name(live.name.as_str().into());
+        win.set_linked_phone_connected(live.connected || companion_connected);
+        win.set_linked_phone_paired(live.paired);
+        win.set_linked_phone_trusted(live.trusted);
+        // Avoid flashing a stale/coarse BlueZ HFP battery value while the
+        // companion app's exact telemetry packet is arriving.
+        let pct = if companion_connected {
+            exact_pct
+        } else {
+            exact_pct.or(live.battery_percent)
+        };
+        win.set_linked_has_battery(pct.is_some());
+        win.set_linked_battery_percent(i32::from(pct.unwrap_or(0)));
+        win.set_linked_battery_exact(exact_pct.is_some());
+        win.set_linked_battery_charging(exact_charging.unwrap_or(false));
+        win.set_linked_rssi_text(
+            live.rssi
+                .map_or_else(String::new, |r| format!("{r} dBm"))
+                .into(),
+        );
+
+        apply_linked_media(win, peer_media, live.media.as_ref(), now_ms, media_clock);
+        apply_linked_profiles(win, &live.profiles);
+    } else {
+        win.set_linked_phone_name(info.name.as_str().into());
+        win.set_linked_phone_connected(companion_connected);
+        win.set_linked_phone_paired(false);
+        win.set_linked_phone_trusted(false);
+        win.set_linked_has_battery(exact_pct.is_some());
+        win.set_linked_battery_percent(i32::from(exact_pct.unwrap_or(0)));
+        win.set_linked_battery_exact(exact_pct.is_some());
+        win.set_linked_battery_charging(exact_charging.unwrap_or(false));
+        win.set_linked_rssi_text(String::new().into());
+        apply_linked_media(win, peer_media, None, now_ms, media_clock);
+        apply_linked_profiles(win, &[]);
+    }
+}
+
+fn apply_notifications(win: &MainWindow, items: &[PeerNotification], now_ms: u64) {
+    let rows: Vec<NotificationRow> = items
+        .iter()
+        .map(|entry| {
+            let n = &entry.notification;
+            let decoded_icon = n.app_icon_png.as_deref().and_then(|b64| {
+                let key = if n.package_name.is_empty() {
+                    b64
+                } else {
+                    n.package_name.as_str()
+                };
+                cached_slint_image(key, b64)
+            });
+
+            NotificationRow {
+                id: n.id.as_str().into(),
+                source: n.app_name.as_str().into(),
+                title: n.title.as_str().into(),
+                body: n.body.as_str().into(),
+                time_text: format_relative_time(now_ms, n.timestamp_ms).into(),
+                dismissable: n.dismissable,
+                has_icon: decoded_icon.is_some(),
+                icon: decoded_icon.unwrap_or_default(),
+                is_locked: n.is_locked,
+            }
+        })
+        .collect();
+
+    win.set_notifications(ModelRc::new(VecModel::from(rows)));
+}
+
+fn apply_calls(win: &MainWindow, items: &[CallLogEntry], now_ms: u64) {
+    let all_rows: Vec<CallPreviewRow> = items
+        .iter()
+        .map(|c| {
+            let dur = format_call_duration(c.duration_secs);
+            let detail = if dur.is_empty() {
+                c.direction.label().to_owned()
+            } else {
+                format!("{} · {dur}", c.direction.label())
+            };
+            CallPreviewRow {
+                name: c.name.as_str().into(),
+                detail: detail.into(),
+                time_text: format_relative_time(now_ms, c.timestamp_ms).into(),
+                missed: matches!(c.direction, CallDirection::Missed | CallDirection::Rejected),
+            }
+        })
+        .collect();
+
+    let preview_rows: Vec<CallPreviewRow> = all_rows.iter().take(3).cloned().collect();
+    win.set_call_previews(ModelRc::new(VecModel::from(preview_rows)));
+    win.set_all_calls(ModelRc::new(VecModel::from(all_rows)));
+}
+
+fn apply_messages(win: &MainWindow, items: &[SmsThread], now_ms: u64) {
+    let all_rows: Vec<MessagePreviewRow> = items
+        .iter()
+        .map(|m| MessagePreviewRow {
+            sender: m.contact_name.as_str().into(),
+            snippet: m.snippet.as_str().into(),
+            time_text: format_relative_time(now_ms, m.timestamp_ms).into(),
+        })
+        .collect();
+
+    let preview_rows: Vec<MessagePreviewRow> = all_rows.iter().take(3).cloned().collect();
+    win.set_message_previews(ModelRc::new(VecModel::from(preview_rows)));
+    win.set_all_messages(ModelRc::new(VecModel::from(all_rows)));
+}
+
+fn format_call_duration(secs: u64) -> String {
+    if secs == 0 {
+        String::new()
+    } else if secs < 60 {
+        format!("{secs}s")
+    } else {
+        let mins = secs / 60;
+        let rem = secs % 60;
+        if rem == 0 {
+            format!("{mins}m")
+        } else {
+            format!("{mins}m {rem}s")
+        }
+    }
+}
+
+fn apply_pending_pairing(win: &MainWindow, devices: &[DeviceRecord]) {
+    let incoming = devices.iter().find_map(|d| match &d.pairing {
+        PairingState::PendingIncoming { pairing_code } => Some((d, pairing_code.as_str())),
+        _ => None,
+    });
+    if let Some((dev, code)) = incoming {
+        win.set_pending_pair_device_id(dev.device_id.to_string().into());
+        win.set_pending_pair_name(dev.name.as_str().into());
+        win.set_pending_pair_code(code.into());
+    } else {
+        win.set_pending_pair_device_id(String::new().into());
+        win.set_pending_pair_name(String::new().into());
+        win.set_pending_pair_code(String::new().into());
+    }
+}
+
+fn format_relative_time(now_ms: u64, ts_ms: u64) -> String {
+    if ts_ms == 0 || now_ms <= ts_ms {
+        return "Just now".to_owned();
+    }
+    let secs = (now_ms - ts_ms) / 1000;
+    if secs < 60 {
+        "Just now".to_owned()
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h ago", secs / 3600)
+    } else {
+        format!("{}d ago", secs / 86_400)
+    }
+}
+
+fn clean_media_field(v: Option<&str>) -> &str {
+    match v.map(str::trim) {
+        Some(s) if !s.is_empty() && !s.eq_ignore_ascii_case("not provided") => s,
+        _ => "",
+    }
+}
+
+fn clear_linked_media(win: &MainWindow, media_clock: &Arc<Mutex<MediaClockAnchor>>) {
+    if let Ok(mut anchor) = media_clock.lock() {
+        *anchor = MediaClockAnchor::default();
+    }
+    win.set_linked_has_media(false);
+    win.set_linked_media_status("idle".into());
+    win.set_linked_media_title(String::new().into());
+    win.set_linked_media_artist(String::new().into());
+    win.set_linked_media_album(String::new().into());
+    win.set_linked_media_app(String::new().into());
+    win.set_linked_has_media_artwork(false);
+    win.set_linked_media_artwork(Image::default());
+    win.set_linked_media_progress(0.0);
+    win.set_linked_media_position_text(String::new().into());
+    win.set_linked_media_duration_text(String::new().into());
+}
+
+fn apply_companion_media(
+    win: &MainWindow,
+    pm: &MediaState,
+    now_ms: u64,
+    media_clock: &Arc<Mutex<MediaClockAnchor>>,
+) {
+    let status = pm.status.as_str();
+    let display_title = if pm.title.is_empty() && status == "playing" {
+        if pm.app_name.is_empty() {
+            "Phone Media"
+        } else {
+            pm.app_name.as_str()
+        }
+    } else {
+        pm.title.as_str()
+    };
+    let artist = if pm.artist.is_empty() {
+        pm.app_name.as_str()
+    } else {
+        pm.artist.as_str()
+    };
+    let decoded_art = pm.artwork_png.as_deref().and_then(|b64| {
+        let key = format!("media:{}|{}|{}", pm.app_name, pm.title, b64.len());
+        cached_slint_image(&key, b64)
+    });
+    let is_playing = status == "playing";
+    let live_pos = if is_playing && pm.timestamp_ms > 0 && now_ms > pm.timestamp_ms {
+        let delta = now_ms.saturating_sub(pm.timestamp_ms);
+        let advanced = pm.position_ms.saturating_add(delta);
+        if pm.duration_ms > 0 {
+            advanced.min(pm.duration_ms)
+        } else {
+            advanced
+        }
+    } else {
+        pm.position_ms
+    };
+
+    if let Ok(mut anchor) = media_clock.lock() {
+        *anchor = MediaClockAnchor {
+            base_position_ms: live_pos,
+            duration_ms: pm.duration_ms,
+            anchored_at: Instant::now(),
+            playing: is_playing,
+        };
+    }
+
+    let (progress, pos_text, dur_text) = if pm.duration_ms > 0 {
+        (
+            progress_ratio(live_pos, pm.duration_ms),
+            format_media_clock(live_pos),
+            format_media_clock(pm.duration_ms),
+        )
+    } else {
+        (0.0, String::new(), String::new())
+    };
+
+    win.set_linked_has_media(true);
+    win.set_linked_media_status(status.into());
+    win.set_linked_media_title(display_title.into());
+    win.set_linked_media_artist(artist.into());
+    win.set_linked_media_album(pm.album.as_str().into());
+    win.set_linked_media_app(pm.app_name.as_str().into());
+    win.set_linked_has_media_artwork(decoded_art.is_some());
+    win.set_linked_media_artwork(decoded_art.unwrap_or_default());
+    win.set_linked_media_progress(progress);
+    win.set_linked_media_position_text(pos_text.into());
+    win.set_linked_media_duration_text(dur_text.into());
+}
+
+fn apply_linked_media(
+    win: &MainWindow,
+    peer_media: Option<&MediaState>,
+    bt_media: Option<&rustlink_bluetooth::BtMediaInfo>,
+    now_ms: u64,
+    media_clock: &Arc<Mutex<MediaClockAnchor>>,
+) {
+    // Prefer companion MediaSession telemetry (captures phone speaker, earbuds,
+    // and Bluetooth audio), falling back to BlueZ AVRCP when companion media is absent.
+    if let Some(pm) = peer_media {
+        if pm.is_active() {
+            apply_companion_media(win, pm, now_ms, media_clock);
+            return;
+        }
+        if bt_media.and_then(|b| b.status.as_deref()) != Some("playing") {
+            clear_linked_media(win, media_clock);
+            return;
+        }
+    }
+
+    if let Some(m) = bt_media {
+        let status = m.status.as_deref().unwrap_or("stopped");
+        let title = clean_media_field(m.title.as_deref());
+        let is_active_playback = status == "playing" || status == "paused";
+        if !is_active_playback && title.is_empty() {
+            clear_linked_media(win, media_clock);
+            return;
+        }
+        let display_title = if title.is_empty() && status == "playing" {
+            "Phone Media"
+        } else {
+            title
+        };
+        if let Ok(mut anchor) = media_clock.lock() {
+            *anchor = MediaClockAnchor::default();
+        }
+        win.set_linked_has_media(true);
+        win.set_linked_media_status(status.into());
+        win.set_linked_media_title(display_title.into());
+        win.set_linked_media_artist(clean_media_field(m.artist.as_deref()).into());
+        win.set_linked_media_album(clean_media_field(m.album.as_deref()).into());
+        win.set_linked_media_app(String::new().into());
+        win.set_linked_has_media_artwork(false);
+        win.set_linked_media_artwork(Image::default());
+        win.set_linked_media_progress(0.0);
+        win.set_linked_media_position_text(String::new().into());
+        win.set_linked_media_duration_text(String::new().into());
+    } else {
+        clear_linked_media(win, media_clock);
+    }
+}
+
+fn apply_linked_profiles(win: &MainWindow, profiles: &[BtProfileCapability]) {
+    let has = |cap: BtProfileCapability| profiles.contains(&cap);
+    win.set_linked_has_hfp(has(BtProfileCapability::HandsFree));
+    win.set_linked_has_pbap(has(BtProfileCapability::PhonebookAccess));
+    win.set_linked_has_map(has(BtProfileCapability::MessageAccess));
+    win.set_linked_has_opp(has(BtProfileCapability::ObjectPush));
+}

@@ -1,12 +1,10 @@
 package io.rustlink.android.service
 
-import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
@@ -182,9 +180,6 @@ class RustLinkService : Service() {
                     }
                 }
             }
-
-            override fun collectActiveNotifications(): List<PhoneNotification> =
-                RustLinkNotificationService.snapshotActive()
         }
     }
 
@@ -294,16 +289,8 @@ class RustLinkService : Service() {
 
                     // If this saved PC was bonded in OS Bluetooth and the user unpaired it
                     // from Android Bluetooth settings, auto-unlink instead of failing connect.
-                    if (!shouldPair && currentPc.wasBonded && !isAddressBonded(adapter, currentPc.btAddress)) {
-                        SavedPcStore.clear(applicationContext)
-                        RustLinkState.update {
-                            it.copy(
-                                savedPc = null,
-                                status = ConnectionStatus.Disconnected,
-                                userDisconnected = false,
-                                hostTelemetry = null,
-                            )
-                        }
+                    if (!shouldPair && currentPc.wasBonded && !RustLinkState.isBtAddressBonded(adapter, currentPc.btAddress)) {
+                        RustLinkState.clearLinkedPc(applicationContext)
                         break
                     }
 
@@ -325,7 +312,7 @@ class RustLinkService : Service() {
                             hostName = remoteInfo.name.ifBlank { currentPc.hostName },
                             hostDeviceId = remoteInfo.id.ifBlank { currentPc.hostDeviceId },
                             pinnedFingerprintHex = session.peerFingerprintHex,
-                            wasBonded = isAddressBonded(adapter, currentPc.btAddress),
+                            wasBonded = RustLinkState.isBtAddressBonded(adapter, currentPc.btAddress),
                         )
                         currentPc = updatedPc
                         retryAttempt = 0
@@ -610,24 +597,11 @@ class RustLinkService : Service() {
         )
     }
 
-    @SuppressLint("MissingPermission")
-    private fun isAddressBonded(adapter: BluetoothAdapter, btAddress: String): Boolean = runCatching {
-        adapter.bondedDevices.orEmpty().any { it.address.equals(btAddress, ignoreCase = true) }
-    }.getOrDefault(true)
-
     private fun unpairAndStop(reason: String) {
         val currentSession = activeSession
         sessionJob?.cancel()
         activeSession = null
-        SavedPcStore.clear(applicationContext)
-        RustLinkState.update {
-            it.copy(
-                savedPc = null,
-                status = ConnectionStatus.Disconnected,
-                userDisconnected = false,
-                hostTelemetry = null,
-            )
-        }
+        RustLinkState.clearLinkedPc(applicationContext)
         scope.launch {
             runCatching { currentSession?.sendUnpair(reason) }
             runCatching { currentSession?.close() }

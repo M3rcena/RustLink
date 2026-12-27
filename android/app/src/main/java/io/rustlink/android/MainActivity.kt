@@ -82,15 +82,7 @@ class MainActivity : ComponentActivity() {
                         },
                         onSwitchPc = {
                             RustLinkService.unpair(this)
-                            SavedPcStore.clear(this)
-                            RustLinkState.update {
-                                it.copy(
-                                    savedPc = null,
-                                    status = ConnectionStatus.Disconnected,
-                                    userDisconnected = false,
-                                    hostTelemetry = null,
-                                )
-                            }
+                            RustLinkState.clearLinkedPc(this)
                             refreshLocalState(triggerAutoConnect = false)
                         },
                         onRefreshHost = { RustLinkService.refreshHost(this) },
@@ -152,19 +144,8 @@ class MainActivity : ComponentActivity() {
 
         // If the PC was unpaired from Android Bluetooth settings, unlink cleanly
         // so the user lands back on the Linking screen instead of a failed connect.
-        val stillBonded = runCatching {
-            adapter.bondedDevices.orEmpty().any { it.address.equals(pc.btAddress, ignoreCase = true) }
-        }.getOrDefault(true)
-        if (pc.wasBonded && !stillBonded) {
-            SavedPcStore.clear(this)
-            RustLinkState.update {
-                it.copy(
-                    savedPc = null,
-                    status = ConnectionStatus.Disconnected,
-                    userDisconnected = false,
-                    hostTelemetry = null,
-                )
-            }
+        if (pc.wasBonded && !RustLinkState.isBtAddressBonded(adapter, pc.btAddress)) {
+            RustLinkState.clearLinkedPc(this)
             return
         }
 

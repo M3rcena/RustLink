@@ -282,62 +282,49 @@ export component PillButton {
     }
 }
 
-export component StyledTextInput {
-    in-out property <string> text <=> input.text;
-    in property <string> placeholder: "";
+/// Shared circular icon button used for media transport and header actions.
+export component CircleIconButton {
     in property <string> icon_commands: "";
-    callback accepted();
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    in property <length> btn_size: 40px;
+    in property <length> icon_size: root.primary ? 18px : 15px;
+    callback clicked();
 
-    height: 44px;
-    min-width: 0px;
+    width: root.btn_size;
+    height: root.btn_size;
 
     Rectangle {
-        border-radius: 12px;
-        background: Theme.bg_input;
-        border-width: 1.5px;
-        border-color: input.has-focus ? Theme.accent : Theme.border_input;
-        animate border-color { duration: 150ms; }
-        clip: true;
+        border-radius: root.btn_size / 2;
+        background: !root.enabled
+            ? (Theme.is_dark ? #ffffff0a : #e2e8f0)
+            : (root.primary
+                ? (t.has-hover ? Theme.btn_bg_hover : Theme.accent)
+                : (t.has-hover ? Theme.bg_card_hover : Theme.bg_card_secondary));
+        border-width: root.primary ? 0px : 1px;
+        border-color: !root.enabled
+            ? transparent
+            : (t.has-hover ? Theme.border_hover : Theme.border_subtle);
+        drop-shadow-blur: root.primary && root.enabled ? 14px : 0px;
+        drop-shadow-color: root.primary && root.enabled ? Theme.accent_glow : transparent;
+        animate background, border-color { duration: 140ms; }
+
+        t := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => { root.clicked(); }
+        }
 
         HorizontalLayout {
-            padding-left: 14px;
-            padding-right: 14px;
-            spacing: 10px;
-            alignment: stretch;
-
-            if root.icon_commands != "": VerticalLayout {
+            alignment: center;
+            VerticalLayout {
                 alignment: center;
                 SvgIcon {
                     commands: root.icon_commands;
-                    stroke_color: input.has-focus ? Theme.accent : Theme.text_muted;
-                    size: 16px;
-                }
-            }
-
-            Rectangle {
-                horizontal-stretch: 1;
-                clip: true;
-
-                if root.text == "": Text {
-                    x: 0px;
-                    width: parent.width;
-                    height: parent.height;
-                    text: root.placeholder;
-                    color: Theme.text_muted;
-                    font-size: 13px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-
-                input := TextInput {
-                    x: 0px;
-                    width: parent.width;
-                    height: parent.height;
-                    color: Theme.text_primary;
-                    font-size: 13px;
-                    vertical-alignment: center;
-                    single-line: true;
-                    accepted => { root.accepted(); }
+                    stroke_color: !root.enabled
+                        ? Theme.text_muted
+                        : (root.primary ? #ffffff : Theme.text_primary);
+                    size: root.icon_size;
                 }
             }
         }

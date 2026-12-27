@@ -4,7 +4,6 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -116,13 +115,6 @@ data class MediaState(
     @SerialName("duration_ms") val durationMs: Long = 0,
     @SerialName("timestamp_ms") val timestampMs: Long = System.currentTimeMillis(),
     @SerialName("artwork_png") val artworkPng: String? = null,
-)
-
-@Serializable
-data class FeatureEnvelopeData(
-    val capability: String,
-    val action: String,
-    val body: JsonElement,
 )
 
 object FrameCodec {

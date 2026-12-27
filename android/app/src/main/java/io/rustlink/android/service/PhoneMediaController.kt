@@ -4,7 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -13,9 +12,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Base64
 import io.rustlink.android.protocol.MediaState
-import java.io.ByteArrayOutputStream
 
 /**
  * Tracks system-wide Android media sessions (phone speaker, wired/BT earbuds,
@@ -187,10 +184,7 @@ class PhoneMediaController(
             extrapolatedPosition.coerceAtLeast(0L)
         }
 
-        val appName = runCatching {
-            val info = context.packageManager.getApplicationInfo(primary.packageName, 0)
-            context.packageManager.getApplicationLabel(info).toString().trim()
-        }.getOrDefault("")
+        val appName = AppGraphics.resolveAppLabel(context, primary.packageName)
 
         if (status != "playing" && status != "paused" && title.isEmpty()) {
             return MediaState(status = "idle")
@@ -230,10 +224,10 @@ class PhoneMediaController(
 
         val trackBitmap = extractTrackBitmap(meta)
         val encoded = if (trackBitmap != null) {
-            encodeSquarePngBase64(trackBitmap, ARTWORK_SIZE_PX)
+            AppGraphics.encodeSquareBitmapToPngBase64(trackBitmap, ARTWORK_SIZE_PX, MAX_ARTWORK_RAW_BYTES)
         } else {
             // Fallback to the media app's launcher icon if the player didn't publish album art.
-            encodeAppIconFallback(pkg)
+            AppGraphics.encodeAppIconBase64(context, pkg, ARTWORK_SIZE_PX, MAX_ARTWORK_RAW_BYTES)
         }
 
         lastArtKey = cacheKey
@@ -262,41 +256,6 @@ class PhoneMediaController(
                 BitmapFactory.decodeStream(stream)
             }
         }.getOrNull()
-    }
-
-    private fun encodeAppIconFallback(pkg: String): String? = runCatching {
-        val drawable = context.packageManager.getApplicationIcon(pkg)
-        val bmp = Bitmap.createBitmap(ARTWORK_SIZE_PX, ARTWORK_SIZE_PX, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        drawable.setBounds(0, 0, ARTWORK_SIZE_PX, ARTWORK_SIZE_PX)
-        drawable.draw(canvas)
-        val encoded = bitmapToPngBase64(bmp)
-        bmp.recycle()
-        encoded
-    }.getOrNull()
-
-    private fun encodeSquarePngBase64(source: Bitmap, targetPx: Int): String? = runCatching {
-        val side = minOf(source.width, source.height).coerceAtLeast(1)
-        val xOff = (source.width - side) / 2
-        val yOff = (source.height - side) / 2
-        val cropped = Bitmap.createBitmap(source, xOff, yOff, side, side)
-        val scaled = Bitmap.createScaledBitmap(cropped, targetPx, targetPx, true)
-        if (cropped !== source && cropped !== scaled) {
-            cropped.recycle()
-        }
-        val encoded = bitmapToPngBase64(scaled)
-        if (scaled !== source) {
-            scaled.recycle()
-        }
-        encoded
-    }.getOrNull()
-
-    private fun bitmapToPngBase64(bmp: Bitmap): String? {
-        val baos = ByteArrayOutputStream(8192)
-        bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
-        val bytes = baos.toByteArray()
-        if (bytes.size > MAX_ARTWORK_RAW_BYTES) return null
-        return Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 
     private fun isPlaying(pb: PlaybackState?): Boolean =

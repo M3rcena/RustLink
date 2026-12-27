@@ -202,6 +202,48 @@ component PlannedModuleView {
     }
 }
 
+component NoticeBanner {
+    in property <string> text: "";
+    in property <bool> is_error: false;
+    callback dismiss();
+
+    Rectangle {
+        border-radius: 12px;
+        background: root.is_error
+            ? #ef444422
+            : Theme.accent.transparentize(0.84);
+        border-width: 1px;
+        border-color: root.is_error
+            ? #ef444466
+            : Theme.accent.transparentize(0.50);
+
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 12px;
+            padding-top: 9px;
+            padding-bottom: 9px;
+            spacing: 12px;
+            alignment: space-between;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.text;
+                color: Theme.text_primary;
+                font-size: 13px;
+                font-weight: 600;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+
+            SecondaryButton {
+                btn_height: 28px;
+                text: "Dismiss";
+                clicked => { root.dismiss(); }
+            }
+        }
+    }
+}
+
 component KeyValueRow {
     in property <string> label: "";
     in property <string> value: "";
@@ -667,41 +709,11 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if root.notice_text != "": Rectangle {
+                if root.notice_text != "": NoticeBanner {
                     vertical-stretch: 0;
-                    border-radius: 12px;
-                    background: root.notice_is_error
-                        ? #ef444422
-                        : Theme.accent.transparentize(0.84);
-                    border-width: 1px;
-                    border-color: root.notice_is_error
-                        ? #ef444466
-                        : Theme.accent.transparentize(0.50);
-
-                    HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 12px;
-                        padding-top: 9px;
-                        padding-bottom: 9px;
-                        spacing: 12px;
-                        alignment: space-between;
-
-                        Text {
-                            horizontal-stretch: 1;
-                            text: root.notice_text;
-                            color: Theme.text_primary;
-                            font-size: 13px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                            wrap: word-wrap;
-                        }
-
-                        SecondaryButton {
-                            btn_height: 28px;
-                            text: "Dismiss";
-                            clicked => { root.dismiss_notice(); }
-                        }
-                    }
+                    text: root.notice_text;
+                    is_error: root.notice_is_error;
+                    dismiss => { root.dismiss_notice(); }
                 }
 
                 HomeView {
@@ -750,40 +762,10 @@ export component MainWindow inherits Window {
                     alignment: start;
                     spacing: 20px;
 
-                    if root.notice_text != "": Rectangle {
-                        border-radius: 12px;
-                        background: root.notice_is_error
-                            ? #ef444422
-                            : Theme.accent.transparentize(0.84);
-                        border-width: 1px;
-                        border-color: root.notice_is_error
-                            ? #ef444466
-                            : Theme.accent.transparentize(0.50);
-
-                        HorizontalLayout {
-                            padding-left: 16px;
-                            padding-right: 12px;
-                            padding-top: 9px;
-                            padding-bottom: 9px;
-                            spacing: 12px;
-                            alignment: space-between;
-
-                            Text {
-                                horizontal-stretch: 1;
-                                text: root.notice_text;
-                                color: Theme.text_primary;
-                                font-size: 13px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                                wrap: word-wrap;
-                            }
-
-                            SecondaryButton {
-                                btn_height: 28px;
-                                text: "Dismiss";
-                                clicked => { root.dismiss_notice(); }
-                            }
-                        }
+                    if root.notice_text != "": NoticeBanner {
+                        text: root.notice_text;
+                        is_error: root.notice_is_error;
+                        dismiss => { root.dismiss_notice(); }
                     }
 
                     // TAB 1: DEDICATED MEDIA PLAYER

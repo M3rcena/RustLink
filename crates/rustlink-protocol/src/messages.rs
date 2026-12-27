@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::sanitize::{clean_text, default_true};
+
 /// Maximum number of SMS conversation threads retained per peer.
 pub const MAX_SMS_THREADS: usize = 50;
 
@@ -21,17 +23,13 @@ pub struct SmsThread {
     pub incoming: bool,
 }
 
-const fn default_true() -> bool {
-    true
-}
-
 impl SmsThread {
     /// Returns a sanitized copy with control characters stripped and lengths bounded.
     pub fn sanitized(mut self) -> Option<Self> {
-        self.thread_id = clean_field(&self.thread_id, 64, false);
-        self.address = clean_field(&self.address, 64, false);
-        self.contact_name = clean_field(&self.contact_name, 96, false);
-        self.snippet = clean_field(&self.snippet, 512, true);
+        self.thread_id = clean_text(&self.thread_id, 64, false);
+        self.address = clean_text(&self.address, 64, false);
+        self.contact_name = clean_text(&self.contact_name, 96, false);
+        self.snippet = clean_text(&self.snippet, 512, true);
         if self.thread_id.is_empty() && self.address.is_empty() {
             return None;
         }
@@ -47,20 +45,6 @@ impl SmsThread {
         }
         Some(self)
     }
-}
-
-fn clean_field(raw: &str, max_bytes: usize, allow_newlines: bool) -> String {
-    let mut out = String::with_capacity(raw.len().min(max_bytes));
-    for ch in raw.trim().chars() {
-        if ch.is_control() && !(allow_newlines && ch == '\n') {
-            continue;
-        }
-        if out.len() + ch.len_utf8() > max_bytes {
-            break;
-        }
-        out.push(ch);
-    }
-    out
 }
 
 #[cfg(test)]

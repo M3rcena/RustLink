@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::device::sanitize_device_name;
+use crate::sanitize::{clean_text, sanitize_base64};
 
 /// Maximum base64 byte length accepted for track album artwork PNG (~72 KiB decoded).
 pub const MAX_MEDIA_ARTWORK_B64_LEN: usize = 98_304;
@@ -56,9 +57,9 @@ impl MediaState {
     /// Strips control characters and bounds field lengths for untrusted wire payloads.
     #[must_use]
     pub fn sanitized(mut self) -> Self {
-        self.title = clean_optional(&self.title, 160);
-        self.artist = clean_optional(&self.artist, 128);
-        self.album = clean_optional(&self.album, 128);
+        self.title = clean_text(&self.title, 160, false);
+        self.artist = clean_text(&self.artist, 128, false);
+        self.album = clean_text(&self.album, 128, false);
         self.app_name = if self.app_name.trim().is_empty() {
             String::new()
         } else {
@@ -67,7 +68,10 @@ impl MediaState {
         if self.duration_ms > 0 && self.position_ms > self.duration_ms {
             self.position_ms = self.duration_ms;
         }
-        self.artwork_png = self.artwork_png.as_deref().and_then(sanitize_artwork_b64);
+        self.artwork_png = self
+            .artwork_png
+            .as_deref()
+            .and_then(|s| sanitize_base64(s, MAX_MEDIA_ARTWORK_B64_LEN));
         self
     }
 
@@ -77,31 +81,6 @@ impl MediaState {
             MediaPlaybackState::Playing | MediaPlaybackState::Paused
         ) || !self.title.is_empty()
     }
-}
-
-fn sanitize_artwork_b64(raw: &str) -> Option<String> {
-    let compact: String = raw.chars().filter(|ch| !ch.is_ascii_whitespace()).collect();
-    if compact.is_empty() || compact.len() > MAX_MEDIA_ARTWORK_B64_LEN {
-        return None;
-    }
-    let valid = compact
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_'));
-    valid.then_some(compact)
-}
-
-fn clean_optional(raw: &str, max_bytes: usize) -> String {
-    let mut out = String::with_capacity(raw.len().min(max_bytes));
-    for ch in raw.trim().chars() {
-        if ch.is_control() {
-            continue;
-        }
-        if out.len() + ch.len_utf8() > max_bytes {
-            break;
-        }
-        out.push(ch);
-    }
-    out
 }
 
 #[cfg(test)]

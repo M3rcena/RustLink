@@ -5,11 +5,83 @@ use rustlink_protocol::{
     CallLogEntry, Capability, DeviceId, DeviceTelemetry, MAX_ACTIVE_NOTIFICATIONS,
     MAX_CALL_LOG_ENTRIES, MAX_SMS_THREADS, MediaState, PacketPayload, PhoneNotification, SmsThread,
 };
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::feature::{Feature, FeatureContext, FeatureError, FeatureFuture, FeatureOutcome};
 use crate::host_telemetry::collect_host_telemetry;
+
+/// Deserializes a feature packet body directly without cloning the JSON `Value`.
+fn decode_body<T: DeserializeOwned>(cap: &Capability, body: &Value) -> Result<T, FeatureError> {
+    T::deserialize(body).map_err(|err| FeatureError::InvalidPayload {
+        capability: cap.to_string(),
+        reason: err.to_string(),
+    })
+}
+
+/// Trait implemented by timestamped peer records stored in [`PeerListStore`].
+pub trait TimestampedRecord {
+    fn timestamp_ms(&self) -> u64;
+}
+
+impl TimestampedRecord for CallLogEntry {
+    fn timestamp_ms(&self) -> u64 {
+        self.timestamp_ms
+    }
+}
+
+impl TimestampedRecord for SmsThread {
+    fn timestamp_ms(&self) -> u64 {
+        self.timestamp_ms
+    }
+}
+
+/// Generic thread-safe, newest-first bounded per-peer list store.
+#[derive(Debug, Clone)]
+pub struct PeerListStore<T, const MAX_ITEMS: usize> {
+    inner: Arc<RwLock<HashMap<DeviceId, Vec<T>>>>,
+}
+
+impl<T, const MAX_ITEMS: usize> Default for PeerListStore<T, MAX_ITEMS> {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+}
+
+impl<T: Clone + TimestampedRecord, const MAX_ITEMS: usize> PeerListStore<T, MAX_ITEMS> {
+    pub fn replace_for_peer(&self, peer: DeviceId, mut entries: Vec<T>) {
+        entries.sort_by_key(|a| std::cmp::Reverse(a.timestamp_ms()));
+        entries.truncate(MAX_ITEMS);
+        if let Ok(mut guard) = self.inner.write() {
+            guard.insert(peer, entries);
+        }
+    }
+
+    pub fn clear_for_peer(&self, peer: &DeviceId) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.remove(peer);
+        }
+    }
+
+    pub fn list(&self) -> Vec<T> {
+        let Ok(guard) = self.inner.read() else {
+            return Vec::new();
+        };
+        let mut all: Vec<T> = guard.values().flatten().cloned().collect();
+        all.sort_by_key(|a| std::cmp::Reverse(a.timestamp_ms()));
+        all.truncate(MAX_ITEMS);
+        all
+    }
+}
+
+/// Thread-safe bounded store of recent call log entries synced from companion phones.
+pub type CallLogStore = PeerListStore<CallLogEntry, MAX_CALL_LOG_ENTRIES>;
+
+/// Thread-safe bounded store of SMS conversation threads synced from companion phones.
+pub type SmsStore = PeerListStore<SmsThread, MAX_SMS_THREADS>;
 
 /// Live notification record tagged with the peer device that originated it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,13 +239,7 @@ impl Feature for TelemetryFeature {
         Box::pin(async move {
             match action {
                 "report" => {
-                    let parsed: DeviceTelemetry =
-                        serde_json::from_value(body.clone()).map_err(|err| {
-                            FeatureError::InvalidPayload {
-                                capability: self.capability().to_string(),
-                                reason: err.to_string(),
-                            }
-                        })?;
+                    let parsed: DeviceTelemetry = decode_body(&self.capability(), body)?;
                     let clean = parsed.sanitized();
                     self.store.update(peer, clean.clone());
                     let event_body = serde_json::to_value(&clean).unwrap_or_else(|_| json!({}));
@@ -246,13 +312,7 @@ impl Feature for NotificationsFeature {
         Box::pin(async move {
             match action {
                 "posted" => {
-                    let raw: PhoneNotification =
-                        serde_json::from_value(body.clone()).map_err(|err| {
-                            FeatureError::InvalidPayload {
-                                capability: self.capability().to_string(),
-                                reason: err.to_string(),
-                            }
-                        })?;
+                    let raw: PhoneNotification = decode_body(&self.capability(), body)?;
                     let clean = raw
                         .sanitized()
                         .ok_or_else(|| FeatureError::InvalidPayload {
@@ -265,13 +325,7 @@ impl Feature for NotificationsFeature {
                     Ok(FeatureOutcome::Handled)
                 }
                 "sync" => {
-                    let payload: SyncPayload =
-                        serde_json::from_value(body.clone()).map_err(|err| {
-                            FeatureError::InvalidPayload {
-                                capability: self.capability().to_string(),
-                                reason: err.to_string(),
-                            }
-                        })?;
+                    let payload: SyncPayload = decode_body(&self.capability(), body)?;
                     let cleaned: Vec<PhoneNotification> = payload
                         .notifications
                         .into_iter()
@@ -288,13 +342,7 @@ impl Feature for NotificationsFeature {
                     Ok(FeatureOutcome::Handled)
                 }
                 "removed" => {
-                    let payload: IdPayload =
-                        serde_json::from_value(body.clone()).map_err(|err| {
-                            FeatureError::InvalidPayload {
-                                capability: self.capability().to_string(),
-                                reason: err.to_string(),
-                            }
-                        })?;
+                    let payload: IdPayload = decode_body(&self.capability(), body)?;
                     self.store.remove_for_peer(&peer, payload.id.trim());
                     ctx.emit_feature_event(
                         peer,
@@ -310,38 +358,6 @@ impl Feature for NotificationsFeature {
                 }),
             }
         })
-    }
-}
-
-/// Thread-safe bounded store of recent call log entries synced from companion phones.
-#[derive(Debug, Default, Clone)]
-pub struct CallLogStore {
-    inner: Arc<RwLock<HashMap<DeviceId, Vec<CallLogEntry>>>>,
-}
-
-impl CallLogStore {
-    pub fn replace_for_peer(&self, peer: DeviceId, mut entries: Vec<CallLogEntry>) {
-        entries.sort_by_key(|a| std::cmp::Reverse(a.timestamp_ms));
-        entries.truncate(MAX_CALL_LOG_ENTRIES);
-        if let Ok(mut guard) = self.inner.write() {
-            guard.insert(peer, entries);
-        }
-    }
-
-    pub fn clear_for_peer(&self, peer: &DeviceId) {
-        if let Ok(mut guard) = self.inner.write() {
-            guard.remove(peer);
-        }
-    }
-
-    pub fn list(&self) -> Vec<CallLogEntry> {
-        let Ok(guard) = self.inner.read() else {
-            return Vec::new();
-        };
-        let mut all: Vec<CallLogEntry> = guard.values().flatten().cloned().collect();
-        all.sort_by_key(|a| std::cmp::Reverse(a.timestamp_ms));
-        all.truncate(MAX_CALL_LOG_ENTRIES);
-        all
     }
 }
 
@@ -385,13 +401,7 @@ impl Feature for CallsFeature {
         Box::pin(async move {
             match action {
                 "sync" => {
-                    let payload: CallsSyncPayload =
-                        serde_json::from_value(body.clone()).map_err(|err| {
-                            FeatureError::InvalidPayload {
-                                capability: self.capability().to_string(),
-                                reason: err.to_string(),
-                            }
-                        })?;
+                    let payload: CallsSyncPayload = decode_body(&self.capability(), body)?;
                     let cleaned: Vec<CallLogEntry> = payload
                         .calls
                         .into_iter()
@@ -413,38 +423,6 @@ impl Feature for CallsFeature {
                 }),
             }
         })
-    }
-}
-
-/// Thread-safe bounded store of SMS conversation threads synced from companion phones.
-#[derive(Debug, Default, Clone)]
-pub struct SmsStore {
-    inner: Arc<RwLock<HashMap<DeviceId, Vec<SmsThread>>>>,
-}
-
-impl SmsStore {
-    pub fn replace_for_peer(&self, peer: DeviceId, mut threads: Vec<SmsThread>) {
-        threads.sort_by_key(|a| std::cmp::Reverse(a.timestamp_ms));
-        threads.truncate(MAX_SMS_THREADS);
-        if let Ok(mut guard) = self.inner.write() {
-            guard.insert(peer, threads);
-        }
-    }
-
-    pub fn clear_for_peer(&self, peer: &DeviceId) {
-        if let Ok(mut guard) = self.inner.write() {
-            guard.remove(peer);
-        }
-    }
-
-    pub fn list(&self) -> Vec<SmsThread> {
-        let Ok(guard) = self.inner.read() else {
-            return Vec::new();
-        };
-        let mut all: Vec<SmsThread> = guard.values().flatten().cloned().collect();
-        all.sort_by_key(|a| std::cmp::Reverse(a.timestamp_ms));
-        all.truncate(MAX_SMS_THREADS);
-        all
     }
 }
 
@@ -488,13 +466,7 @@ impl Feature for MessagesFeature {
         Box::pin(async move {
             match action {
                 "sync" => {
-                    let payload: SmsSyncPayload =
-                        serde_json::from_value(body.clone()).map_err(|err| {
-                            FeatureError::InvalidPayload {
-                                capability: self.capability().to_string(),
-                                reason: err.to_string(),
-                            }
-                        })?;
+                    let payload: SmsSyncPayload = decode_body(&self.capability(), body)?;
                     let cleaned: Vec<SmsThread> = payload
                         .threads
                         .into_iter()
@@ -582,13 +554,7 @@ impl Feature for MediaFeature {
         Box::pin(async move {
             match action {
                 "report" => {
-                    let parsed: MediaState =
-                        serde_json::from_value(body.clone()).map_err(|err| {
-                            FeatureError::InvalidPayload {
-                                capability: self.capability().to_string(),
-                                reason: err.to_string(),
-                            }
-                        })?;
+                    let parsed: MediaState = decode_body(&self.capability(), body)?;
                     let clean = parsed.sanitized();
                     self.store.update(peer, clean.clone());
                     let ev = serde_json::to_value(&clean).unwrap_or_else(|_| json!({}));

@@ -1,52 +1,5 @@
 import { Theme } from "./theme.slint";
-import { SvgIcon } from "./components.slint";
-
-component TransportButton {
-    in property <string> icon_commands: "";
-    in property <bool> enabled: true;
-    in property <bool> primary: false;
-    in property <length> btn_size: 46px;
-    callback clicked();
-
-    width: root.btn_size;
-    height: root.btn_size;
-
-    Rectangle {
-        border-radius: root.btn_size / 2;
-        background: !root.enabled
-            ? (Theme.is_dark ? #ffffff0a : #e2e8f0)
-            : (root.primary
-                ? (t.has-hover ? Theme.btn_bg_hover : Theme.accent)
-                : (t.has-hover ? Theme.bg_card_hover : Theme.bg_card_secondary));
-        border-width: root.primary ? 0px : 1px;
-        border-color: !root.enabled
-            ? transparent
-            : (t.has-hover ? Theme.border_hover : Theme.border_subtle);
-        drop-shadow-blur: root.primary && root.enabled ? 16px : 0px;
-        drop-shadow-color: root.primary && root.enabled ? Theme.accent_glow : transparent;
-        animate background, border-color { duration: 140ms; }
-
-        t := TouchArea {
-            enabled: root.enabled;
-            mouse-cursor: root.enabled ? pointer : default;
-            clicked => { root.clicked(); }
-        }
-
-        HorizontalLayout {
-            alignment: center;
-            VerticalLayout {
-                alignment: center;
-                SvgIcon {
-                    commands: root.icon_commands;
-                    stroke_color: !root.enabled
-                        ? Theme.text_muted
-                        : (root.primary ? #ffffff : Theme.text_primary);
-                    size: root.primary ? 22px : 18px;
-                }
-            }
-        }
-    }
-}
+import { CircleIconButton, SvgIcon } from "./components.slint";
 
 /// Dedicated full-tab phone media player view (Android MediaSession + AVRCP).
 export component MediaView {
@@ -216,8 +169,9 @@ export component MediaView {
 
                             VerticalLayout {
                                 alignment: center;
-                                TransportButton {
+                                CircleIconButton {
                                     btn_size: 46px;
+                                    icon_size: 18px;
                                     enabled: root.phone_connected && root.has_media;
                                     icon_commands: "M19 20L9 12l10-8v16zM5 19V5";
                                     clicked => { root.media_command("previous"); }
@@ -226,8 +180,9 @@ export component MediaView {
 
                             VerticalLayout {
                                 alignment: center;
-                                TransportButton {
+                                CircleIconButton {
                                     btn_size: 56px;
+                                    icon_size: 22px;
                                     primary: true;
                                     enabled: root.phone_connected && root.has_media;
                                     icon_commands: root.media_status == "playing"
@@ -241,8 +196,9 @@ export component MediaView {
 
                             VerticalLayout {
                                 alignment: center;
-                                TransportButton {
+                                CircleIconButton {
                                     btn_size: 46px;
+                                    icon_size: 18px;
                                     enabled: root.phone_connected && root.has_media;
                                     icon_commands: "M5 4l10 8-10 8V4zM19 5v14";
                                     clicked => { root.media_command("next"); }

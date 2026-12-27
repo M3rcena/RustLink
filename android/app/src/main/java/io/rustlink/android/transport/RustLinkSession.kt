@@ -5,7 +5,6 @@ import io.rustlink.android.crypto.DeviceIdentity
 import io.rustlink.android.protocol.CallLogEntry
 import io.rustlink.android.protocol.Capabilities
 import io.rustlink.android.protocol.DeviceTelemetry
-import io.rustlink.android.protocol.FeatureEnvelopeData
 import io.rustlink.android.protocol.FrameCodec
 import io.rustlink.android.protocol.MediaState
 import io.rustlink.android.protocol.PhoneNotification
@@ -18,7 +17,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.IOException
@@ -175,13 +173,6 @@ class RustLinkSession(
 
     @Throws(IOException::class)
     fun readNextEnvelope(): WireEnvelope = FrameCodec.readEnvelope(connection.input)
-
-    fun parseFeature(payload: WirePayload): FeatureEnvelopeData? {
-        if (payload.type != "feature") return null
-        return runCatching {
-            WireJson.decodeFromJsonElement<FeatureEnvelopeData>(payload.data)
-        }.getOrNull()
-    }
 
     fun close() {
         runCatching {

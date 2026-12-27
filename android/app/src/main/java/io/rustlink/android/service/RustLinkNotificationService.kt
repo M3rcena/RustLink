@@ -5,19 +5,14 @@ import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import android.util.Base64
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import io.rustlink.android.protocol.PhoneNotification
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -111,7 +106,7 @@ class RustLinkNotificationService : NotificationListenerService() {
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
         val ticker = n.tickerText?.toString()?.trim().orEmpty()
 
-        val appLabel = resolveAppLabel(sbn.packageName)
+        val appLabel = AppGraphics.resolveAppLabel(this, sbn.packageName, fallbackToSegment = true)
 
         // Check phone lock state + Android / MIUI notification privacy flags so
         // hidden or lock-screen-redacted notifications NEVER leak content to PC.
@@ -191,49 +186,26 @@ class RustLinkNotificationService : NotificationListenerService() {
         )
     }
 
-    private fun resolveAppLabel(pkg: String): String = runCatching {
-        val appInfo = packageManager.getApplicationInfo(pkg, 0)
-        packageManager.getApplicationLabel(appInfo).toString().trim()
-    }.getOrNull()?.takeIf { it.isNotEmpty() } ?: fallbackPackageName(pkg)
-
-    private fun fallbackPackageName(pkg: String): String {
-        val seg = pkg.substringAfterLast('.').ifBlank { pkg }
-        return seg.replaceFirstChar { it.uppercaseChar() }
-    }
-
     private fun resolveAppIconBase64(sbn: StatusBarNotification): String? {
         val pkg = sbn.packageName
         iconCache[pkg]?.let { return it }
 
-        val drawable = runCatching {
-            packageManager.getApplicationIcon(pkg)
-        }.getOrNull() ?: runCatching {
-            val pkgCtx = createPackageContext(pkg, 0)
-            sbn.notification.smallIcon?.loadDrawable(pkgCtx)
-        }.getOrNull() ?: runCatching {
-            sbn.notification.smallIcon?.loadDrawable(this)
-        }.getOrNull() ?: return null
+        val encoded = AppGraphics.encodeAppIconBase64(this, pkg, ICON_SIZE_PX, MAX_ICON_RAW_BYTES)
+            ?: run {
+                val fallbackDrawable = runCatching {
+                    val pkgCtx = createPackageContext(pkg, 0)
+                    sbn.notification.smallIcon?.loadDrawable(pkgCtx)
+                }.getOrNull() ?: runCatching {
+                    sbn.notification.smallIcon?.loadDrawable(this)
+                }.getOrNull() ?: return null
+                AppGraphics.encodeDrawableToPngBase64(fallbackDrawable, ICON_SIZE_PX, MAX_ICON_RAW_BYTES)
+            } ?: return null
 
-        val encoded = encodeDrawableToPngBase64(drawable) ?: return null
         if (iconCache.size < MAX_ICON_CACHE_ENTRIES) {
             iconCache[pkg] = encoded
         }
         return encoded
     }
-
-    private fun encodeDrawableToPngBase64(drawable: Drawable): String? = runCatching {
-        val out = Bitmap.createBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        drawable.setBounds(0, 0, ICON_SIZE_PX, ICON_SIZE_PX)
-        drawable.draw(canvas)
-
-        val baos = ByteArrayOutputStream(2048)
-        out.compress(Bitmap.CompressFormat.PNG, 100, baos)
-        out.recycle()
-        val rawBytes = baos.toByteArray()
-        if (rawBytes.size > MAX_ICON_RAW_BYTES) return null
-        Base64.encodeToString(rawBytes, Base64.NO_WRAP)
-    }.getOrNull()
 
     private fun hasGroupChildren(sbn: StatusBarNotification): Boolean = runCatching {
         activeNotifications.orEmpty().any { other ->
