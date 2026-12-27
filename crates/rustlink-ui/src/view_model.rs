@@ -10,10 +10,11 @@ use slint::{Image, ModelRc, VecModel};
 
 use crate::backend::DaemonSnapshot;
 use crate::generated::{
-    BtCandidateRow, CallPreviewRow, FeatureRow, MainWindow, MediaCustomActionRow, MediaQueueRow,
+    BtCandidateRow, CallPreviewRow, FeatureRow, LyricLineRow, MainWindow, MediaQueueRow,
     MediaSessionRow, MessagePreviewRow, NotificationRow,
 };
-use crate::icon_cache::cached_slint_image;
+use crate::icon_cache::{cached_slint_image, get_cached_slint_image};
+use crate::lyrics::{LyricsResult, active_synced_line_index, lyrics_cache_key};
 use crate::qr;
 
 thread_local! {
@@ -21,7 +22,7 @@ thread_local! {
     static LAST_MEDIA_ART_TRACK_KEY: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-/// Anchor used by the 500 ms Slint timer to advance track position smoothly
+/// Anchor used by the 1 s Slint timer to advance track position smoothly
 /// without polling the phone over Bluetooth.
 #[derive(Debug, Clone)]
 pub(crate) struct MediaClockAnchor {
@@ -30,6 +31,134 @@ pub(crate) struct MediaClockAnchor {
     pub(crate) speed_x100: u16,
     pub(crate) anchored_at: Instant,
     pub(crate) playing: bool,
+}
+
+impl MediaClockAnchor {
+    pub(crate) fn current_position_ms(&self) -> u64 {
+        let elapsed_ms = if self.playing {
+            let raw = u64::try_from(self.anchored_at.elapsed().as_millis()).unwrap_or(0);
+            raw.saturating_mul(u64::from(self.speed_x100)) / 100
+        } else {
+            0
+        };
+        let pos = self.base_position_ms.saturating_add(elapsed_ms);
+        if self.duration_ms > 0 {
+            pos.min(self.duration_ms)
+        } else {
+            pos
+        }
+    }
+}
+
+/// Live lyrics state mirrored into the top-right Lyrics card on `MediaView`.
+#[derive(Debug, Clone)]
+pub(crate) struct LyricsUiState {
+    pub(crate) enabled: bool,
+    pub(crate) track_key: String,
+    pub(crate) title: String,
+    pub(crate) artist: String,
+    pub(crate) album: String,
+    pub(crate) duration_ms: u64,
+    pub(crate) result: Option<LyricsResult>,
+    pub(crate) last_rendered_idx: Option<usize>,
+}
+
+impl Default for LyricsUiState {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            track_key: String::new(),
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            duration_ms: 0,
+            result: None,
+            last_rendered_idx: None,
+        }
+    }
+}
+
+/// Applies lyrics to `MainWindow`. Synced lines are mounted once per song
+/// (`force = true`), and subsequent ticks only update `linked_media_active_lyric`
+/// so Slint smoothly animates scrolling, color, opacity, and font size.
+pub(crate) fn apply_lyrics_to_window(
+    win: &MainWindow,
+    state: &mut LyricsUiState,
+    position_ms: u64,
+    force: bool,
+) {
+    win.set_linked_media_lyrics_enabled(state.enabled);
+    if !state.enabled {
+        win.set_linked_media_lyrics_loading(false);
+        win.set_linked_media_lyrics_synced(false);
+        win.set_linked_media_active_lyric(-1);
+        win.set_linked_media_lyrics(ModelRc::new(VecModel::from(Vec::new())));
+        state.last_rendered_idx = None;
+        return;
+    }
+
+    match &state.result {
+        None => {
+            if force {
+                win.set_linked_media_lyrics_synced(false);
+                win.set_linked_media_active_lyric(-1);
+                win.set_linked_media_lyrics(ModelRc::new(VecModel::from(Vec::new())));
+                state.last_rendered_idx = None;
+            }
+        }
+        Some(LyricsResult::NotFound) => {
+            if force {
+                win.set_linked_media_lyrics_loading(false);
+                win.set_linked_media_lyrics_synced(false);
+                win.set_linked_media_active_lyric(-1);
+                win.set_linked_media_lyrics(ModelRc::new(VecModel::from(Vec::new())));
+                state.last_rendered_idx = None;
+            }
+        }
+        Some(LyricsResult::Plain(lines)) => {
+            if force {
+                win.set_linked_media_lyrics_loading(false);
+                win.set_linked_media_lyrics_synced(false);
+                win.set_linked_media_active_lyric(-1);
+                let rows: Vec<LyricLineRow> = lines
+                    .iter()
+                    .map(|l| LyricLineRow {
+                        text: l.text.as_str().into(),
+                        time_ms: 0,
+                        has_time: false,
+                        state: 1,
+                    })
+                    .collect();
+                win.set_linked_media_lyrics(ModelRc::new(VecModel::from(rows)));
+                state.last_rendered_idx = None;
+            }
+        }
+        Some(LyricsResult::Synced(lines)) => {
+            let active = active_synced_line_index(lines, position_ms);
+            if force {
+                win.set_linked_media_lyrics_loading(false);
+                win.set_linked_media_lyrics_synced(true);
+                let rows: Vec<LyricLineRow> = lines
+                    .iter()
+                    .map(|l| {
+                        let time_ms = l.time_ms.and_then(|ms| i32::try_from(ms).ok()).unwrap_or(0);
+                        LyricLineRow {
+                            text: l.text.as_str().into(),
+                            time_ms,
+                            has_time: l.time_ms.is_some(),
+                            state: 1,
+                        }
+                    })
+                    .collect();
+                win.set_linked_media_lyrics(ModelRc::new(VecModel::from(rows)));
+            }
+            if force || state.last_rendered_idx != active {
+                state.last_rendered_idx = active;
+                let idx_i32 = active.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1);
+                win.set_linked_media_active_lyric(idx_i32);
+            }
+        }
+    }
 }
 
 impl Default for MediaClockAnchor {
@@ -467,7 +596,7 @@ fn clear_linked_media(
     win.set_linked_media_can_seek(false);
     win.set_linked_media_can_skip_next(false);
     win.set_linked_media_can_skip_prev(false);
-    win.set_linked_media_custom_actions(ModelRc::new(VecModel::from(Vec::new())));
+    win.set_linked_media_shuffle_action_id(String::new().into());
     win.set_linked_media_queue(ModelRc::new(VecModel::from(Vec::new())));
     if clear_environment {
         win.set_linked_media_output_device(String::new().into());
@@ -499,6 +628,16 @@ fn apply_media_environment(win: &MainWindow, pm: &MediaState) {
     let session_rows: Vec<MediaSessionRow> = pm
         .sessions
         .iter()
+        // Filter out non-media idle OS telecom sessions (e.g. "Manage calls").
+        .filter(|s| {
+            s.active
+                || !s.title.is_empty()
+                || matches!(
+                    s.status,
+                    rustlink_protocol::MediaPlaybackState::Playing
+                        | rustlink_protocol::MediaPlaybackState::Paused
+                )
+        })
         .map(|s| MediaSessionRow {
             session_id: s.session_id.as_str().into(),
             app_name: s.app_name.as_str().into(),
@@ -534,10 +673,14 @@ fn apply_companion_media(
     };
     let track_key = format!("{}|{}|{}|{}", pm.session_id, pm.title, pm.artist, pm.album);
     let same_track = LAST_MEDIA_ART_TRACK_KEY.with(|cell| cell.borrow().as_str() == track_key);
-    let update_artwork = pm.artwork_png.is_some() || !same_track;
-    let decoded_art = pm.artwork_png.as_deref().and_then(|b64| {
-        let key = format!("media:{track_key}|{}", b64.len());
-        cached_slint_image(&key, b64)
+    let hd_key = format!("hd:{}", lyrics_cache_key(&pm.title, &pm.artist));
+    let hd_cached = get_cached_slint_image(&hd_key);
+    let update_artwork = hd_cached.is_some() || pm.artwork_png.is_some() || !same_track;
+    let decoded_art = hd_cached.or_else(|| {
+        pm.artwork_png.as_deref().and_then(|b64| {
+            let key = format!("media:{track_key}|{}", b64.len());
+            cached_slint_image(&key, b64)
+        })
     });
     if update_artwork {
         LAST_MEDIA_ART_TRACK_KEY.with(|cell| {
@@ -548,18 +691,16 @@ fn apply_companion_media(
     }
     let is_playing = status == "playing";
     let speed_x100 = pm.playback_speed_x100.clamp(25, 400);
-    let live_pos = if is_playing && pm.timestamp_ms > 0 && now_ms > pm.timestamp_ms {
-        let delta = now_ms.saturating_sub(pm.timestamp_ms);
-        let scaled_delta = delta.saturating_mul(u64::from(speed_x100)) / 100;
-        let advanced = pm.position_ms.saturating_add(scaled_delta);
-        if pm.duration_ms > 0 {
-            advanced.min(pm.duration_ms)
-        } else {
-            advanced
-        }
+    // Do NOT subtract phone wall-clock (`pm.timestamp_ms`) from laptop wall-clock
+    // (`now_ms`): even a 2-second NTP drift between Android and Linux would shift
+    // lyrics and progress permanently out of sync. Android already extrapolates
+    // `pm.position_ms` using its own monotonic clock right before sending.
+    let live_pos = if pm.duration_ms > 0 {
+        pm.position_ms.min(pm.duration_ms)
     } else {
         pm.position_ms
     };
+    let _ = now_ms;
 
     if let Ok(mut anchor) = media_clock.lock() {
         *anchor = MediaClockAnchor {
@@ -604,27 +745,26 @@ fn apply_companion_media(
 }
 
 fn apply_media_actions_and_queue(win: &MainWindow, pm: &MediaState) {
-    let action_rows: Vec<MediaCustomActionRow> = pm
+    // Surface only Shuffle if the player exposes it; ignore collection/radio clutter.
+    let shuffle_id = pm
         .custom_actions
         .iter()
-        .map(|a| {
-            let icon = a.icon_png.as_deref().and_then(|b64| {
-                let key = format!("act:{}|{}", pm.session_id, a.action_id);
-                cached_slint_image(&key, b64)
-            });
-            MediaCustomActionRow {
-                action_id: a.action_id.as_str().into(),
-                label: a.label.as_str().into(),
-                has_icon: icon.is_some(),
-                icon: icon.unwrap_or_default(),
-            }
+        .find(|a| {
+            a.action_id.to_ascii_lowercase().contains("shuffle")
+                || a.label.to_ascii_lowercase().contains("shuffle")
         })
-        .collect();
-    win.set_linked_media_custom_actions(ModelRc::new(VecModel::from(action_rows)));
+        .map_or("", |a| a.action_id.as_str());
+    win.set_linked_media_shuffle_action_id(shuffle_id.into());
 
+    let current_title_lower = pm.title.trim().to_lowercase();
     let queue_rows: Vec<MediaQueueRow> = pm
         .queue
         .iter()
+        // Spotify places the currently playing song at queue[0]; skip it so the
+        // Next pill displays the actual upcoming song.
+        .skip_while(|q| {
+            !current_title_lower.is_empty() && q.title.trim().to_lowercase() == current_title_lower
+        })
         .enumerate()
         .map(|(idx, q)| MediaQueueRow {
             queue_id: q.queue_id.to_string().into(),
@@ -688,7 +828,7 @@ fn apply_linked_media(
         win.set_linked_media_can_seek(false);
         win.set_linked_media_can_skip_next(true);
         win.set_linked_media_can_skip_prev(true);
-        win.set_linked_media_custom_actions(ModelRc::new(VecModel::from(Vec::new())));
+        win.set_linked_media_shuffle_action_id(String::new().into());
         win.set_linked_media_queue(ModelRc::new(VecModel::from(Vec::new())));
     } else {
         clear_linked_media(win, media_clock, true);

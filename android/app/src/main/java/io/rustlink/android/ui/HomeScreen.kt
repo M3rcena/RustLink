@@ -60,6 +60,7 @@ fun HomeScreen(
     onRefreshHost: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenAutostartSettings: () -> Unit,
+    onRequestIgnoreBatteryOptimizations: () -> Unit,
 ) {
     if (state.savedPc == null) {
         LinkingScreen(
@@ -77,6 +78,7 @@ fun HomeScreen(
             onRefreshHost = onRefreshHost,
             onOpenNotificationSettings = onOpenNotificationSettings,
             onOpenAutostartSettings = onOpenAutostartSettings,
+            onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations,
         )
     }
 }
@@ -320,6 +322,7 @@ private fun LinkedDashboardScreen(
     onRefreshHost: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenAutostartSettings: () -> Unit,
+    onRequestIgnoreBatteryOptimizations: () -> Unit,
 ) {
     val pc = state.savedPc ?: return
     val status = state.status
@@ -499,6 +502,47 @@ private fun LinkedDashboardScreen(
                         ),
                     ) {
                         Text("Autostart", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Background Sync",
+                        color = RustLinkColors.TextPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = if (state.batteryOptimizationIgnored) {
+                            "Unrestricted — stays live when locked or minimized"
+                        } else {
+                            "Disable battery saver so media & alerts stay live in background"
+                        },
+                        color = if (state.batteryOptimizationIgnored) {
+                            RustLinkColors.Success
+                        } else {
+                            RustLinkColors.Warning
+                        },
+                        fontSize = 12.sp,
+                    )
+                }
+                if (!state.batteryOptimizationIgnored) {
+                    Button(
+                        onClick = onRequestIgnoreBatteryOptimizations,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RustLinkColors.Accent,
+                            contentColor = Color.White,
+                        ),
+                    ) {
+                        Text("Allow", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

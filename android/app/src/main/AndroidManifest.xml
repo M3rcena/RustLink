@@ -12,10 +12,12 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.bluetooth" android:required="true" />
 
-    <!-- Persistent background Bluetooth session + notification status -->
+    <!-- Persistent background Bluetooth session + notification status + Doze/MIUI exemption -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- Resolve real app names & launcher icons for mirrored notifications on Android 11+ -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />

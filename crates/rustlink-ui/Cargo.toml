@@ -51,11 +51,15 @@ rustlink-core.workspace = true
 rustlink-ipc.workspace = true
 rustlink-protocol.workspace = true
 rustlinkd.workspace = true
+rustls.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 slint.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-rustls.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+webpki-roots.workspace = true
 zbus.workspace = true
 zune-jpeg.workspace = true
 

@@ -36,7 +36,7 @@ pub(crate) fn decode_png_base64(encoded: &str) -> Option<DecodedRgbaIcon> {
     decode_image_bytes(&raw)
 }
 
-fn decode_image_bytes(raw: &[u8]) -> Option<DecodedRgbaIcon> {
+pub(crate) fn decode_image_bytes(raw: &[u8]) -> Option<DecodedRgbaIcon> {
     if raw.len() >= 3 && raw[0] == 0xFF && raw[1] == 0xD8 && raw[2] == 0xFF {
         decode_jpeg_bytes(raw)
     } else {
@@ -135,6 +135,30 @@ thread_local! {
     /// UI-thread cache storing ref-counted `slint::Image` handles directly so
     /// repeated UI snapshots reuse uploaded textures with zero pixel copies.
     static UI_IMAGE_CACHE: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
+}
+
+/// Returns an already-cached `slint::Image` without decoding anything.
+/// Must be called on the Slint UI thread.
+pub(crate) fn get_cached_slint_image(cache_key: &str) -> Option<Image> {
+    UI_IMAGE_CACHE.with(|cell| cell.borrow().get(cache_key).cloned())
+}
+
+/// Caches a decoded `slint::Image` from raw JPEG/PNG bytes under `cache_key`.
+/// Must be called on the Slint UI thread.
+pub(crate) fn cache_slint_image_bytes(cache_key: &str, raw_bytes: &[u8]) -> Option<Image> {
+    UI_IMAGE_CACHE.with(|cell| {
+        let mut map = cell.borrow_mut();
+        if let Some(img) = map.get(cache_key) {
+            return Some(img.clone());
+        }
+        let decoded = decode_image_bytes(raw_bytes)?;
+        let img = decoded.to_slint_image();
+        if map.len() >= MAX_CACHED_ICONS {
+            map.clear();
+        }
+        map.insert(cache_key.to_owned(), img.clone());
+        Some(img)
+    })
 }
 
 /// Returns a cached `slint::Image` for `cache_key`, decoding `base64_img` on miss.

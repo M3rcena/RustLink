@@ -4,7 +4,7 @@ import {
     CallPreviewRow,
     EventRow,
     FeatureRow,
-    MediaCustomActionRow,
+    LyricLineRow,
     MediaQueueRow,
     MediaSessionRow,
     MessagePreviewRow,
@@ -30,7 +30,7 @@ export {
     CallPreviewRow,
     EventRow,
     FeatureRow,
-    MediaCustomActionRow,
+    LyricLineRow,
     MediaQueueRow,
     MediaSessionRow,
     MessagePreviewRow,
@@ -349,8 +349,13 @@ export component MainWindow inherits Window {
     in-out property <int> linked_media_volume_percent: 0;
     in-out property <bool> linked_media_volume_muted: false;
     in-out property <[MediaSessionRow]> linked_media_sessions: [];
-    in-out property <[MediaCustomActionRow]> linked_media_custom_actions: [];
+    in-out property <string> linked_media_shuffle_action_id: "";
     in-out property <[MediaQueueRow]> linked_media_queue: [];
+    in-out property <bool> linked_media_lyrics_enabled: true;
+    in-out property <bool> linked_media_lyrics_loading: false;
+    in-out property <bool> linked_media_lyrics_synced: false;
+    in-out property <int> linked_media_active_lyric: -1;
+    in-out property <[LyricLineRow]> linked_media_lyrics: [];
     in-out property <bool> linked_has_hfp: false;
     in-out property <bool> linked_has_pbap: false;
     in-out property <bool> linked_has_map: false;
@@ -387,6 +392,7 @@ export component MainWindow inherits Window {
     callback switch_linked_phone();
     callback linked_media_command(string);
     callback linked_media_seek_ratio(float);
+    callback linked_media_seek_to_ms(int);
     callback linked_media_seek_by_ms(int);
     callback linked_media_set_volume(int);
     callback linked_media_toggle_mute();
@@ -394,6 +400,7 @@ export component MainWindow inherits Window {
     callback linked_media_select_session(string);
     callback linked_media_custom_action(string);
     callback linked_media_skip_to_queue_item(string);
+    callback linked_media_toggle_lyrics();
     callback dismiss_notification(string);
     callback clear_notifications();
     callback accept_pending_pair();
@@ -672,8 +679,9 @@ export component MainWindow inherits Window {
             vertical-stretch: 1;
             clip: true;
 
-            // Subtle ambient top light matching WelcomeView
-            Rectangle {
+            // Subtle ambient top light matching WelcomeView (omitted on Media tab
+            // so the artwork cutout notches blend seamlessly into Theme.bg_app)
+            if root.active_tab != 1: Rectangle {
                 x: (parent.width - 760px) / 2;
                 y: -280px;
                 width: 760px;
@@ -818,11 +826,17 @@ export component MainWindow inherits Window {
                     volume_percent: root.linked_media_volume_percent;
                     volume_muted: root.linked_media_volume_muted;
                     sessions: root.linked_media_sessions;
-                    custom_actions: root.linked_media_custom_actions;
+                    shuffle_action_id: root.linked_media_shuffle_action_id;
                     queue: root.linked_media_queue;
+                    lyrics_enabled: root.linked_media_lyrics_enabled;
+                    lyrics_loading: root.linked_media_lyrics_loading;
+                    lyrics_synced: root.linked_media_lyrics_synced;
+                    active_lyric_index: root.linked_media_active_lyric;
+                    lyrics_lines: root.linked_media_lyrics;
 
                     media_command(cmd) => { root.linked_media_command(cmd); }
                     media_seek_ratio(ratio) => { root.linked_media_seek_ratio(ratio); }
+                    media_seek_to_ms(ms) => { root.linked_media_seek_to_ms(ms); }
                     media_seek_by_ms(delta) => { root.linked_media_seek_by_ms(delta); }
                     media_set_volume(lvl) => { root.linked_media_set_volume(lvl); }
                     media_toggle_mute => { root.linked_media_toggle_mute(); }
@@ -830,6 +844,7 @@ export component MainWindow inherits Window {
                     media_select_session(id) => { root.linked_media_select_session(id); }
                     media_custom_action(id) => { root.linked_media_custom_action(id); }
                     media_skip_to_queue_item(id) => { root.linked_media_skip_to_queue_item(id); }
+                    toggle_lyrics => { root.linked_media_toggle_lyrics(); }
                     refresh_phone => { root.refresh_requested(); }
                     select_theme_preset(idx) => { root.select_theme_preset(idx); }
                     toggle_theme => { root.toggle_theme(); }

@@ -1,9 +1,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
+use std::time::Instant;
 
 use rustlink_protocol::{
     CallLogEntry, Capability, DeviceId, DeviceTelemetry, MAX_ACTIVE_NOTIFICATIONS,
-    MAX_CALL_LOG_ENTRIES, MAX_SMS_THREADS, MediaState, PacketPayload, PhoneNotification, SmsThread,
+    MAX_CALL_LOG_ENTRIES, MAX_SMS_THREADS, MediaPlaybackState, MediaState, PacketPayload,
+    PhoneNotification, SmsThread,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -491,10 +493,16 @@ impl Feature for MessagesFeature {
     }
 }
 
+#[derive(Debug, Clone)]
+struct StoredMediaState {
+    state: MediaState,
+    received_at: Instant,
+}
+
 /// Thread-safe store of the latest system-wide media playback state reported by peers.
 #[derive(Debug, Default, Clone)]
 pub struct MediaStore {
-    inner: Arc<RwLock<HashMap<DeviceId, MediaState>>>,
+    inner: Arc<RwLock<HashMap<DeviceId, StoredMediaState>>>,
 }
 
 impl MediaStore {
@@ -502,19 +510,25 @@ impl MediaStore {
         if let Ok(mut guard) = self.inner.write() {
             // Preserve the cached track artwork when the phone sends a lightweight
             // delta update (play/pause/seek/volume) for the same track without
-            // re-transmitting the 160 KiB PNG over Bluetooth RFCOMM.
+            // re-transmitting the cover over Bluetooth RFCOMM.
             if state.artwork_png.is_none()
                 && state.is_active()
                 && let Some(prev) = guard.get(&peer)
-                && prev.session_id == state.session_id
-                && prev.title == state.title
-                && prev.artist == state.artist
-                && prev.album == state.album
-                && prev.artwork_png.is_some()
+                && prev.state.session_id == state.session_id
+                && prev.state.title == state.title
+                && prev.state.artist == state.artist
+                && prev.state.album == state.album
+                && prev.state.artwork_png.is_some()
             {
-                state.artwork_png.clone_from(&prev.artwork_png);
+                state.artwork_png.clone_from(&prev.state.artwork_png);
             }
-            guard.insert(peer, state);
+            guard.insert(
+                peer,
+                StoredMediaState {
+                    state,
+                    received_at: Instant::now(),
+                },
+            );
         }
     }
 
@@ -524,11 +538,28 @@ impl MediaStore {
         }
     }
 
+    /// Returns the most recent peer media state with `position_ms` advanced
+    /// using Linux's monotonic clock whenever playback is active, so snapshot
+    /// fetches never snap progress or synced lyrics back to an old timestamp.
     pub fn latest(&self) -> Option<MediaState> {
-        self.inner
+        let stored = self
+            .inner
             .read()
             .ok()
-            .and_then(|g| g.values().max_by_key(|m| m.timestamp_ms).cloned())
+            .and_then(|g| g.values().max_by_key(|m| m.received_at).cloned())?;
+        let mut out = stored.state;
+        if out.status == MediaPlaybackState::Playing {
+            let elapsed_ms = u64::try_from(stored.received_at.elapsed().as_millis()).unwrap_or(0);
+            let speed_x100 = out.playback_speed_x100.clamp(25, 400);
+            let scaled = elapsed_ms.saturating_mul(u64::from(speed_x100)) / 100;
+            let advanced = out.position_ms.saturating_add(scaled);
+            out.position_ms = if out.duration_ms > 0 {
+                advanced.min(out.duration_ms)
+            } else {
+                advanced
+            };
+        }
+        Some(out)
     }
 }
 

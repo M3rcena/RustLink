@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -92,6 +93,9 @@ class MainActivity : ComponentActivity() {
                         onOpenAutostartSettings = {
                             openAutostartOrAppDetails()
                         },
+                        onRequestIgnoreBatteryOptimizations = {
+                            requestIgnoreBatteryOptimizations()
+                        },
                     )
                 }
             }
@@ -110,12 +114,15 @@ class MainActivity : ComponentActivity() {
             RustLinkNotificationService.ensureBound(this)
         }
         val bonded = loadBondedBluetoothDevices()
+        val pm = getSystemService(PowerManager::class.java)
+        val ignoringBatteryOpt = pm?.isIgnoringBatteryOptimizations(packageName) ?: true
         RustLinkState.update {
             it.copy(
                 savedPc = it.savedPc ?: saved,
                 bondedDevices = bonded,
                 notificationAccessGranted = notifGranted,
                 notificationListenerBound = RustLinkNotificationService.isBound(),
+                batteryOptimizationIgnored = ignoringBatteryOpt,
             )
         }
 
@@ -174,6 +181,19 @@ class MainActivity : ComponentActivity() {
                 }
                 .sortedBy { it.name.lowercase() }
         }.getOrDefault(emptyList())
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestIgnoreBatteryOptimizations() {
+        val intent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:$packageName"),
+        )
+        val opened = runCatching { startActivity(intent); true }.getOrDefault(false)
+        if (!opened) {
+            val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            runCatching { startActivity(fallback) }
+        }
     }
 
     private fun openAutostartOrAppDetails() {

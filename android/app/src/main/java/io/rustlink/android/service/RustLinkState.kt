@@ -33,6 +33,7 @@ data class AppUiState(
     val phoneTelemetry: DeviceTelemetry = DeviceTelemetry(),
     val notificationAccessGranted: Boolean = false,
     val notificationListenerBound: Boolean = false,
+    val batteryOptimizationIgnored: Boolean = true,
 )
 
 /**

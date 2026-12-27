@@ -1,6 +1,7 @@
 mod backend;
 mod desktop_notify;
 mod icon_cache;
+mod lyrics;
 mod qr;
 mod view_model;
 
@@ -41,9 +42,11 @@ use crate::backend::{
     summarize_ipc_response,
 };
 use crate::generated::{EventRow, MainWindow, SplashWindow, Theme};
+use crate::icon_cache::cache_slint_image_bytes;
+use crate::lyrics::{cached_lyrics, fetch_hd_artwork, fetch_lyrics, lyrics_cache_key};
 use crate::view_model::{
-    MediaClockAnchor, apply_media_state_direct, apply_snapshot_direct, format_media_clock,
-    progress_ratio,
+    LyricsUiState, MediaClockAnchor, apply_lyrics_to_window, apply_media_state_direct,
+    apply_snapshot_direct, format_media_clock, progress_ratio,
 };
 
 const MAX_EVENT_LOG: usize = 120;
@@ -75,6 +78,7 @@ struct UiContext {
     show_all_bt_devices: Arc<AtomicBool>,
     scan_owned_by_ui: Arc<AtomicBool>,
     media_clock: Arc<Mutex<MediaClockAnchor>>,
+    lyrics_state: Arc<Mutex<LyricsUiState>>,
     last_refresh_at: Arc<Mutex<Option<Instant>>>,
     trailing_refresh_scheduled: Arc<AtomicBool>,
     events: Arc<Mutex<VecDeque<EventRow>>>,
@@ -83,12 +87,127 @@ struct UiContext {
 
 impl UiContext {
     fn apply_snapshot(&self, snap: DaemonSnapshot) {
+        let maybe_media = snap.peer_media.clone();
         let weak = self.main_weak.clone();
         let show_all = self.show_all_bt_devices.load(Ordering::Relaxed);
         let media_clock = Arc::clone(&self.media_clock);
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(win) = weak.upgrade() {
                 apply_snapshot_direct(&win, &snap, show_all, &media_clock);
+            }
+        });
+        if let Some(pm) = maybe_media {
+            self.sync_lyrics_for_media(&pm);
+        }
+    }
+
+    fn sync_lyrics_for_media(&self, pm: &MediaState) {
+        let active = pm.is_active() && !pm.title.trim().is_empty();
+        let new_key = if active {
+            lyrics_cache_key(&pm.title, &pm.artist)
+        } else {
+            String::new()
+        };
+
+        let fetch_needed = {
+            let Ok(mut st) = self.lyrics_state.lock() else {
+                return;
+            };
+            if st.track_key == new_key {
+                // Same song — refresh highlighted lyric line immediately on seek/state change.
+                let pos = self
+                    .media_clock
+                    .lock()
+                    .map_or(pm.position_ms, |c| c.current_position_ms());
+                let weak = self.main_weak.clone();
+                let lyrics_arc = Arc::clone(&self.lyrics_state);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = weak.upgrade()
+                        && let Ok(mut guard) = lyrics_arc.lock()
+                    {
+                        apply_lyrics_to_window(&w, &mut guard, pos, false);
+                    }
+                });
+                return;
+            }
+            st.track_key.clone_from(&new_key);
+            st.title.clone_from(&pm.title);
+            st.artist.clone_from(&pm.artist);
+            st.album.clone_from(&pm.album);
+            st.duration_ms = pm.duration_ms;
+            st.last_rendered_idx = None;
+
+            if !active || !st.enabled {
+                st.result = None;
+                false
+            } else if let Some(hit) = cached_lyrics(&pm.title, &pm.artist) {
+                st.result = Some(hit);
+                false
+            } else {
+                st.result = None;
+                true
+            }
+        };
+
+        let weak = self.main_weak.clone();
+        let lyrics_arc = Arc::clone(&self.lyrics_state);
+        let clock_arc = Arc::clone(&self.media_clock);
+        let loading = fetch_needed;
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_linked_media_lyrics_loading(loading);
+                if let Ok(mut st) = lyrics_arc.lock() {
+                    let pos = clock_arc.lock().map_or(0, |c| c.current_position_ms());
+                    apply_lyrics_to_window(&w, &mut st, pos, true);
+                }
+            }
+        });
+
+        if fetch_needed {
+            let title = pm.title.clone();
+            let artist = pm.artist.clone();
+            let album = pm.album.clone();
+            let duration_ms = pm.duration_ms;
+            let expected_key = new_key.clone();
+            let weak = self.main_weak.clone();
+            let lyrics_arc = Arc::clone(&self.lyrics_state);
+            let clock_arc = Arc::clone(&self.media_clock);
+            self.rt.spawn(async move {
+                let fetched = fetch_lyrics(&title, &artist, &album, duration_ms).await;
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = weak.upgrade()
+                        && let Ok(mut st) = lyrics_arc.lock()
+                        && st.track_key == expected_key
+                    {
+                        st.result = Some(fetched);
+                        let pos = clock_arc.lock().map_or(0, |c| c.current_position_ms());
+                        apply_lyrics_to_window(&w, &mut st, pos, true);
+                    }
+                });
+            });
+        }
+
+        if active && !pm.artist.trim().is_empty() {
+            self.spawn_hd_artwork_fetch(pm.title.clone(), pm.artist.clone(), new_key);
+        }
+    }
+
+    fn spawn_hd_artwork_fetch(&self, title: String, artist: String, expected_key: String) {
+        let weak = self.main_weak.clone();
+        let lyrics_arc = Arc::clone(&self.lyrics_state);
+        self.rt.spawn(async move {
+            if let Some(hd_bytes) = fetch_hd_artwork(&title, &artist).await {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = weak.upgrade()
+                        && let Ok(st) = lyrics_arc.lock()
+                        && st.track_key == expected_key
+                        && let Some(img) =
+                            cache_slint_image_bytes(&format!("hd:{expected_key}"), &hd_bytes)
+                    {
+                        w.set_linked_has_media_artwork(true);
+                        w.set_linked_media_artwork(img);
+                    }
+                });
             }
         });
     }
@@ -376,12 +495,14 @@ fn run_main_window(
     };
 
     let media_clock = Arc::new(Mutex::new(MediaClockAnchor::default()));
+    let lyrics_state = Arc::new(Mutex::new(LyricsUiState::default()));
     let should_auto_scan = initial_snapshot
         .as_ref()
         .is_some_and(|s| s.linked_phone.is_none() && s.bt_status.is_some());
 
     main_win.set_embedded_daemon(embedded_daemon);
     main_win.set_local_socket_path(socket_path.display().to_string().into());
+    let initial_media = initial_snapshot.as_ref().and_then(|s| s.peer_media.clone());
     if let Some(snap) = initial_snapshot {
         apply_snapshot_direct(&main_win, &snap, false, &media_clock);
     }
@@ -396,38 +517,54 @@ fn run_main_window(
         show_all_bt_devices: Arc::new(AtomicBool::new(false)),
         scan_owned_by_ui,
         media_clock: Arc::clone(&media_clock),
+        lyrics_state: Arc::clone(&lyrics_state),
         last_refresh_at: Arc::new(Mutex::new(None)),
         trailing_refresh_scheduled: Arc::new(AtomicBool::new(false)),
         events: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_EVENT_LOG))),
         main_weak: main_win.as_weak(),
     });
 
+    if let Some(pm) = initial_media {
+        ctx.sync_lyrics_for_media(&pm);
+    }
+
     wire_shell_callbacks(&main_win, &ctx);
     wire_bluetooth_callbacks(&main_win, &ctx);
     spawn_event_subscriber(Arc::clone(&ctx));
 
-    // Advance the live media progress bar & timestamp clock once per second
-    // on the UI thread while a track is playing (zero extra Bluetooth/IPC traffic).
+    // Check lyric sync every 250 ms for tight beat-accurate highlighting, while
+    // only updating the progress bar / M:SS label once per displayed second.
     let media_timer = Timer::default();
     let timer_weak = main_win.as_weak();
-    media_timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+    let timer_lyrics = Arc::clone(&lyrics_state);
+    let last_clock_sec = Arc::new(Mutex::new(u64::MAX));
+    media_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
         let Ok(anchor) = media_clock.lock() else {
             return;
         };
         if !anchor.playing || anchor.duration_ms == 0 {
             return;
         }
-        let elapsed_ms = u64::try_from(anchor.anchored_at.elapsed().as_millis()).unwrap_or(0);
-        let scaled_elapsed = elapsed_ms.saturating_mul(u64::from(anchor.speed_x100)) / 100;
-        let current_ms = anchor
-            .base_position_ms
-            .saturating_add(scaled_elapsed)
-            .min(anchor.duration_ms);
-        let ratio = progress_ratio(current_ms, anchor.duration_ms);
+        let current_ms = anchor.current_position_ms();
+        let current_sec = current_ms / 1000;
+        let sec_changed = last_clock_sec.lock().is_ok_and(|mut prev| {
+            if *prev == current_sec {
+                false
+            } else {
+                *prev = current_sec;
+                true
+            }
+        });
         if let Some(w) = timer_weak.upgrade() {
-            w.set_linked_media_progress(ratio);
-            w.set_linked_media_position_text(format_media_clock(current_ms).into());
-            w.set_linked_media_duration_text(format_media_clock(anchor.duration_ms).into());
+            if sec_changed {
+                let ratio = progress_ratio(current_ms, anchor.duration_ms);
+                w.set_linked_media_progress(ratio);
+                w.set_linked_media_position_text(format_media_clock(current_ms).into());
+                w.set_linked_media_duration_text(format_media_clock(anchor.duration_ms).into());
+            }
+            if let Ok(mut lyr) = timer_lyrics.lock() {
+                apply_lyrics_to_window(&w, &mut lyr, current_ms, false);
+            }
         }
     });
 
@@ -633,6 +770,7 @@ fn wire_linked_phone_actions(win: &MainWindow, ctx: &Arc<UiContext>) {
 fn wire_rich_media_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
     wire_media_seek_callbacks(win, ctx);
     wire_media_deck_callbacks(win, ctx);
+    wire_media_lyrics_callbacks(win, ctx);
 }
 
 fn wire_media_seek_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
@@ -752,6 +890,83 @@ fn wire_media_deck_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
     });
 }
 
+fn wire_media_lyrics_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_linked_media_seek_to_ms(move |ms| {
+        let position_ms = u64::try_from(ms.max(0)).unwrap_or(0);
+        if let Ok(mut anchor) = c.media_clock.lock() {
+            let clamped = if anchor.duration_ms > 0 {
+                position_ms.min(anchor.duration_ms)
+            } else {
+                position_ms
+            };
+            anchor.base_position_ms = clamped;
+            anchor.anchored_at = Instant::now();
+            if let Some(w) = weak.upgrade() {
+                if anchor.duration_ms > 0 {
+                    w.set_linked_media_progress(progress_ratio(clamped, anchor.duration_ms));
+                    w.set_linked_media_position_text(format_media_clock(clamped).into());
+                }
+                if let Ok(mut lyr) = c.lyrics_state.lock() {
+                    apply_lyrics_to_window(&w, &mut lyr, clamped, false);
+                }
+            }
+        }
+        c.dispatch_ipc_fire_and_forget(IpcRequest::MediaControl {
+            action: MediaControlAction::SeekTo { position_ms },
+        });
+    });
+
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_linked_media_toggle_lyrics(move || {
+        let refetch = {
+            let Ok(mut st) = c.lyrics_state.lock() else {
+                return;
+            };
+            st.enabled = !st.enabled;
+            st.last_rendered_idx = None;
+            let need_fetch = st.enabled && !st.title.trim().is_empty() && st.result.is_none();
+            if let Some(w) = weak.upgrade() {
+                w.set_linked_media_lyrics_loading(need_fetch);
+                let pos = c.media_clock.lock().map_or(0, |a| a.current_position_ms());
+                apply_lyrics_to_window(&w, &mut st, pos, true);
+            }
+            if need_fetch {
+                Some((
+                    st.track_key.clone(),
+                    st.title.clone(),
+                    st.artist.clone(),
+                    st.album.clone(),
+                    st.duration_ms,
+                ))
+            } else {
+                None
+            }
+        };
+
+        if let Some((expected_key, title, artist, album, duration_ms)) = refetch {
+            let weak_inner = c.main_weak.clone();
+            let lyrics_arc = Arc::clone(&c.lyrics_state);
+            let clock_arc = Arc::clone(&c.media_clock);
+            c.rt.spawn(async move {
+                let fetched = fetch_lyrics(&title, &artist, &album, duration_ms).await;
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = weak_inner.upgrade()
+                        && let Ok(mut st) = lyrics_arc.lock()
+                        && st.track_key == expected_key
+                    {
+                        st.result = Some(fetched);
+                        let pos = clock_arc.lock().map_or(0, |a| a.current_position_ms());
+                        apply_lyrics_to_window(&w, &mut st, pos, true);
+                    }
+                });
+            });
+        }
+    });
+}
+
 fn current_pending_pair_id(weak: &Weak<MainWindow>) -> Option<DeviceId> {
     let win = weak.upgrade()?;
     let raw = win.get_pending_pair_device_id();
@@ -840,6 +1055,7 @@ fn handle_live_event_side_effects(ctx: &Arc<UiContext>, ev: &LinkEvent) {
                 && action == "report"
                 && let Ok(media) = serde_json::from_value::<MediaState>(body.clone())
             {
+                let media_for_lyrics = media.clone();
                 let weak = ctx.main_weak.clone();
                 let clock = Arc::clone(&ctx.media_clock);
                 let _ = slint::invoke_from_event_loop(move || {
@@ -847,6 +1063,7 @@ fn handle_live_event_side_effects(ctx: &Arc<UiContext>, ev: &LinkEvent) {
                         apply_media_state_direct(&w, &media, &clock);
                     }
                 });
+                ctx.sync_lyrics_for_media(&media_for_lyrics);
                 return;
             }
             if capability.as_str() == "rustlink.notifications" {

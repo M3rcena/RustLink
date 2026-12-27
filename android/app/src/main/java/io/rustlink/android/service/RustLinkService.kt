@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.CallLog
 import android.provider.Telephony
 import androidx.core.app.NotificationCompat
@@ -62,6 +63,7 @@ class RustLinkService : Service() {
     private var pairingCompletedInSession: Boolean = false
 
     private var mediaController: PhoneMediaController? = null
+    private var sessionWakeLock: PowerManager.WakeLock? = null
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -184,7 +186,18 @@ class RustLinkService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        // When Android/MIUI restarts a START_STICKY service in background after
+        // process reclamation, intent is null: resume the saved PC link automatically.
+        if (intent == null) {
+            val saved = SavedPcStore.load(applicationContext)
+            if (saved != null && !RustLinkState.uiState.value.userDisconnected) {
+                startForegroundCompat("Reconnecting to ${saved.hostName}...")
+                connectToPc(pc = saved, requestPair = false)
+            }
+            return START_STICKY
+        }
+
+        when (intent.action) {
             ACTION_CONNECT -> {
                 val bt = intent.getStringExtra(EXTRA_BT_ADDRESS) ?: return START_NOT_STICKY
                 val name = intent.getStringExtra(EXTRA_HOST_NAME) ?: "Linux PC"
@@ -232,7 +245,18 @@ class RustLinkService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Keep the foreground Bluetooth link alive when the user minimizes or
+        // swipes RustLink away from Recents.
+        val saved = SavedPcStore.load(applicationContext)
+        if (saved != null && !RustLinkState.uiState.value.userDisconnected && activeSession == null) {
+            reconnectSaved(applicationContext, saved)
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        releaseSessionWakeLock()
         RustLinkState.notificationCallbacks = null
         mediaController?.stop()
         mediaController = null
@@ -306,6 +330,7 @@ class RustLinkService : Service() {
                         )
                         val session = RustLinkSession(conn, identity)
                         activeSession = session
+                        acquireSessionWakeLock()
 
                         val remoteInfo = session.sendHello()
                         val updatedPc = currentPc.copy(
@@ -359,6 +384,7 @@ class RustLinkService : Service() {
                             }
                         }
                     } finally {
+                        releaseSessionWakeLock()
                         activeSession?.close()
                         activeSession = null
                     }
@@ -620,6 +646,31 @@ class RustLinkService : Service() {
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun acquireSessionWakeLock() {
+        runCatching {
+            val wl = sessionWakeLock ?: getSystemService(PowerManager::class.java)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "RustLink::BtSession")
+                ?.also {
+                    it.setReferenceCounted(false)
+                    sessionWakeLock = it
+                }
+            if (wl != null && !wl.isHeld) {
+                // Keep CPU awake for live Bluetooth RFCOMM & MediaSession callbacks
+                // while screen is locked or app is backgrounded (released on disconnect).
+                wl.acquire(12 * 60 * 60 * 1000L)
+            }
+        }
+    }
+
+    private fun releaseSessionWakeLock() {
+        runCatching {
+            val wl = sessionWakeLock
+            if (wl != null && wl.isHeld) {
+                wl.release()
+            }
+        }
     }
 
     private fun createNotificationChannel() {

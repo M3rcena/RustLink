@@ -50,6 +50,7 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 # Cryptography & Post-Quantum TLS 1.3 (no OpenSSL, no legacy TLS 1.2)
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "logging"] }
 rustls-pki-types = { version = "1.16.0", default-features = false, features = ["std"] }
+webpki-roots = "1.0.12"
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 sha2 = { version = "0.11.3", default-features = false }
 subtle = { version = "2.6.1", default-features = false, features = ["std"] }

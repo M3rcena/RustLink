@@ -63,6 +63,14 @@ class PhoneMediaController(
 
     private val debouncedEmit = Runnable { emitCurrent(forceArtwork = false) }
 
+    // Track last valid position per song so transient PlaybackState.PLAYBACK_POSITION_UNKNOWN
+    // (-1) or STATE_BUFFERING glitches never snap Linux progress/lyrics back to 0:00.
+    private var lastPosTrackKey: String? = null
+    private var lastPosMs: Long = 0L
+    private var lastPosAtElapsedMs: Long = 0L
+    private var lastPosPlaying: Boolean = false
+    private var lastPosSpeed: Float = 1f
+
     // Small cache of custom-action icons keyed by "pkg:resId".
     private val actionIconCache = LinkedHashMap<String, String?>()
 
@@ -366,7 +374,8 @@ class PhoneMediaController(
         val artist = extractArtist(meta)
         val album = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM)?.trim().orEmpty()
         val duration = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
-        val position = computeLivePosition(pb, duration)
+        val trackKey = "${primary.packageName}|$title|$artist"
+        val position = computeLivePosition(pb, duration, trackKey)
         val appName = AppGraphics.resolveAppLabel(context, primary.packageName)
 
         if (status != "playing" && status != "paused" && title.isEmpty()) {
@@ -546,20 +555,56 @@ class PhoneMediaController(
         return "Phone Speaker"
     }
 
-    private fun computeLivePosition(pb: PlaybackState?, duration: Long): Long {
-        val rawPosition = pb?.position?.coerceAtLeast(0L) ?: 0L
+    private fun computeLivePosition(
+        pb: PlaybackState?,
+        duration: Long,
+        trackKey: String? = null,
+    ): Long {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val raw = pb?.position ?: PlaybackState.PLAYBACK_POSITION_UNKNOWN
+        val sameTrack = trackKey != null && trackKey == lastPosTrackKey
+
+        // If Android reports PLAYBACK_POSITION_UNKNOWN (-1) or a transient 0 during
+        // buffering on an already-playing track, extrapolate from our last valid anchor
+        // instead of snapping progress and synced lyrics back to 0:00.
+        val unknownOrGlitch = raw < 0L ||
+            (sameTrack &&
+                pb?.state == PlaybackState.STATE_BUFFERING &&
+                raw == 0L &&
+                lastPosMs > 3_000L)
+
+        if (unknownOrGlitch && sameTrack) {
+            val est = if (lastPosPlaying && lastPosAtElapsedMs > 0L) {
+                val dt = (nowElapsed - lastPosAtElapsedMs).coerceAtLeast(0L)
+                lastPosMs + (dt * lastPosSpeed).toLong()
+            } else {
+                lastPosMs
+            }
+            return if (duration > 0L) est.coerceIn(0L, duration) else est.coerceAtLeast(0L)
+        }
+
+        val rawPosition = raw.coerceAtLeast(0L)
         val extrapolated = if (pb != null && isPlaying(pb) && pb.lastPositionUpdateTime > 0L) {
-            val deltaMs = (SystemClock.elapsedRealtime() - pb.lastPositionUpdateTime).coerceAtLeast(0L)
+            val deltaMs = (nowElapsed - pb.lastPositionUpdateTime).coerceAtLeast(0L)
             val speed = if (pb.playbackSpeed > 0f) pb.playbackSpeed else 1f
             rawPosition + (deltaMs * speed).toLong()
         } else {
             rawPosition
         }
-        return if (duration > 0L) {
+        val clamped = if (duration > 0L) {
             extrapolated.coerceIn(0L, duration)
         } else {
             extrapolated.coerceAtLeast(0L)
         }
+
+        if (trackKey != null && raw >= 0L) {
+            lastPosTrackKey = trackKey
+            lastPosMs = clamped
+            lastPosAtElapsedMs = nowElapsed
+            lastPosPlaying = isPlaying(pb)
+            lastPosSpeed = if ((pb?.playbackSpeed ?: 0f) > 0f) pb!!.playbackSpeed else 1f
+        }
+        return clamped
     }
 
     private fun resolveArtworkBase64(
@@ -623,22 +668,28 @@ class PhoneMediaController(
         val direct = meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: meta.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: meta.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
-        if (direct != null) return direct
 
         val uriStr = meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
             ?: meta.getString(MediaMetadata.METADATA_KEY_ART_URI)
             ?: meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)
-            ?: return null
 
-        val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return null
-        // Only decode local content:// or file:// URIs to avoid blocking on network I/O.
-        if (uri.scheme != "content" && uri.scheme != "file") return null
-
-        return runCatching {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream)
+        val fromUri = uriStr?.let { str ->
+            val uri = runCatching { Uri.parse(str) }.getOrNull()
+            if (uri != null && (uri.scheme == "content" || uri.scheme == "file")) {
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream)
+                    }
+                }.getOrNull()
+            } else {
+                null
             }
-        }.getOrNull()
+        }
+
+        return when {
+            direct != null && fromUri != null -> if (fromUri.width > direct.width) fromUri else direct
+            else -> direct ?: fromUri
+        }
     }
 
     private fun statusString(pb: PlaybackState?): String = when {
