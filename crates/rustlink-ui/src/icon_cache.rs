@@ -5,8 +5,12 @@ use std::io::Cursor;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::bytestream::ZCursor;
+use zune_jpeg::zune_core::colorspace::ColorSpace;
+use zune_jpeg::zune_core::options::DecoderOptions;
 
-const MAX_DECODED_ICON_DIM: u32 = 256;
+const MAX_DECODED_ICON_DIM: u32 = 1024;
 const MAX_CACHED_ICONS: usize = 96;
 
 /// Decoded 8-bit RGBA image ready for Slint rendering or D-Bus `image-data`.
@@ -25,10 +29,46 @@ impl DecodedRgbaIcon {
     }
 }
 
-/// Decodes a base64-encoded PNG icon from a companion notification or media cover into RGBA8.
+/// Decodes a base64-encoded PNG or JPEG image (notification icon or HD track
+/// artwork) into tightly packed RGBA8 pixels.
 pub(crate) fn decode_png_base64(encoded: &str) -> Option<DecodedRgbaIcon> {
-    let raw_png = STANDARD.decode(encoded.as_bytes()).ok()?;
-    decode_png_bytes(&raw_png)
+    let raw = STANDARD.decode(encoded.as_bytes()).ok()?;
+    decode_image_bytes(&raw)
+}
+
+fn decode_image_bytes(raw: &[u8]) -> Option<DecodedRgbaIcon> {
+    if raw.len() >= 3 && raw[0] == 0xFF && raw[1] == 0xD8 && raw[2] == 0xFF {
+        decode_jpeg_bytes(raw)
+    } else {
+        decode_png_bytes(raw)
+    }
+}
+
+fn decode_jpeg_bytes(raw_jpeg: &[u8]) -> Option<DecodedRgbaIcon> {
+    let options = DecoderOptions::default()
+        .jpeg_set_out_colorspace(ColorSpace::RGBA)
+        .set_max_width(usize::try_from(MAX_DECODED_ICON_DIM).ok()?)
+        .set_max_height(usize::try_from(MAX_DECODED_ICON_DIM).ok()?);
+    let mut decoder = JpegDecoder::new_with_options(ZCursor::new(raw_jpeg), options);
+    let rgba = decoder.decode().ok()?;
+    let info = decoder.info()?;
+    let width = u32::from(info.width);
+    let height = u32::from(info.height);
+    if width == 0 || height == 0 || width > MAX_DECODED_ICON_DIM || height > MAX_DECODED_ICON_DIM {
+        return None;
+    }
+    let expected_len = usize::try_from(width)
+        .ok()?
+        .checked_mul(usize::try_from(height).ok()?)?
+        .checked_mul(4)?;
+    if rgba.len() != expected_len {
+        return None;
+    }
+    Some(DecodedRgbaIcon {
+        width,
+        height,
+        rgba,
+    })
 }
 
 fn decode_png_bytes(raw_png: &[u8]) -> Option<DecodedRgbaIcon> {
@@ -97,15 +137,15 @@ thread_local! {
     static UI_IMAGE_CACHE: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
 }
 
-/// Returns a cached `slint::Image` for `cache_key`, decoding `base64_png` on miss.
+/// Returns a cached `slint::Image` for `cache_key`, decoding `base64_img` on miss.
 /// Must be called on the Slint UI thread.
-pub(crate) fn cached_slint_image(cache_key: &str, base64_png: &str) -> Option<Image> {
+pub(crate) fn cached_slint_image(cache_key: &str, base64_img: &str) -> Option<Image> {
     UI_IMAGE_CACHE.with(|cell| {
         let mut map = cell.borrow_mut();
         if let Some(img) = map.get(cache_key) {
             return Some(img.clone());
         }
-        let decoded = decode_png_base64(base64_png)?;
+        let decoded = decode_png_base64(base64_img)?;
         let img = decoded.to_slint_image();
         if map.len() >= MAX_CACHED_ICONS {
             map.clear();

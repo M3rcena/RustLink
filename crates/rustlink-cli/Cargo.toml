@@ -16,6 +16,7 @@ name = "rustlink"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 clap.workspace = true
 rustlink-bluetooth.workspace = true
 rustlink-core.workspace = true

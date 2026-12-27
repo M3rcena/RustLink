@@ -587,21 +587,25 @@ class PhoneMediaController(
         } else {
             val trackBitmap = extractTrackBitmap(meta)
             val fresh = if (trackBitmap != null) {
-                AppGraphics.encodeSquareBitmapToPngBase64(
+                // Encode photographic track artwork as high-res JPEG (up to 512x512,
+                // never upscaling) for crisp HD covers in ~25-45 KiB over Bluetooth.
+                AppGraphics.encodeSquareBitmapToJpegBase64(
                     trackBitmap,
-                    ARTWORK_SIZE_PX,
+                    ARTWORK_MAX_PX,
+                    ARTWORK_JPEG_QUALITY,
                     MAX_ARTWORK_RAW_BYTES,
-                ) ?: AppGraphics.encodeSquareBitmapToPngBase64(
+                ) ?: AppGraphics.encodeSquareBitmapToJpegBase64(
                     trackBitmap,
-                    FALLBACK_ARTWORK_SIZE_PX,
+                    FALLBACK_ARTWORK_MAX_PX,
+                    ARTWORK_FALLBACK_JPEG_QUALITY,
                     MAX_ARTWORK_RAW_BYTES,
                 )
             } else {
-                // Fallback to the media app's launcher icon if the player didn't publish album art.
+                // Fallback to the media app's transparent launcher icon (PNG).
                 AppGraphics.encodeAppIconBase64(
                     context,
                     pkg,
-                    FALLBACK_ARTWORK_SIZE_PX,
+                    APP_ICON_FALLBACK_PX,
                     MAX_ARTWORK_RAW_BYTES,
                 )
             }
@@ -665,8 +669,11 @@ class PhoneMediaController(
 
     companion object {
         private const val EMIT_DEBOUNCE_MS = 80L
-        private const val ARTWORK_SIZE_PX = 160
-        private const val FALLBACK_ARTWORK_SIZE_PX = 128
+        private const val ARTWORK_MAX_PX = 512
+        private const val ARTWORK_JPEG_QUALITY = 88
+        private const val FALLBACK_ARTWORK_MAX_PX = 320
+        private const val ARTWORK_FALLBACK_JPEG_QUALITY = 82
+        private const val APP_ICON_FALLBACK_PX = 128
         private const val MAX_ARTWORK_RAW_BYTES = 128 * 1024
 
         private const val ACTION_ICON_SIZE_PX = 32

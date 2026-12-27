@@ -278,16 +278,44 @@
     .media-preview {
       display: none;
       align-items: center;
+      justify-content: space-between;
       gap: 12px;
       padding: 10px 14px;
       border-bottom: 1px solid var(--border);
       background: var(--card-2);
     }
+    .media-preview-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
     .media-preview img {
-      width: 52px;
-      height: 52px;
+      width: 64px;
+      height: 64px;
       border-radius: 10px;
       object-fit: cover;
+      cursor: pointer;
+    }
+    .img-viewer {
+      display: none;
+      flex: 1;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 24px;
+      overflow: auto;
+    }
+    .img-viewer img {
+      max-width: 100%;
+      max-height: 460px;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+    }
+    .img-meta {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      color: var(--muted);
     }
     pre.json-out {
       margin: 0;
@@ -427,8 +455,16 @@
           </div>
         </div>
         <div id="mediaPreview" class="media-preview">
-          <img id="mediaArtImg" alt="artwork" />
-          <div id="mediaPreviewText" style="font-size:12.5px; color:var(--muted);"></div>
+          <div class="media-preview-left">
+            <img id="mediaArtImg" alt="artwork" title="Click to inspect full artwork" />
+            <div id="mediaPreviewText" style="font-size:12.5px; color:var(--muted);"></div>
+          </div>
+          <a id="openArtLink" class="btn" href="/api/media/artwork" target="_blank" style="text-decoration:none;">Open Full Artwork</a>
+        </div>
+        <div id="imgViewer" class="img-viewer">
+          <img id="fullImg" alt="media artwork" />
+          <div id="fullImgMeta" class="img-meta"></div>
+          <a class="btn" href="/api/media/artwork" target="_blank" style="text-decoration:none;">Open Raw Image in New Tab</a>
         </div>
         <pre id="jsonOut" class="json-out">Select an endpoint on the left or click Send.</pre>
       </div>
@@ -473,6 +509,7 @@
       { group: "Telemetry", method: "GET", path: "/api/telemetry/host", desc: "Local Linux laptop/PC battery, OS, model, and RAM telemetry shared with mobile." },
 
       { group: "Media", method: "GET", path: "/api/media", desc: "Full rich Android MediaSession state: track, position/duration, speed, volume, output device, sessions, custom actions, queue, and artwork." },
+      { group: "Media", method: "GET", path: "/api/media/artwork", desc: "Raw binary HD artwork image (JPEG/PNG) for the currently playing track." },
       { group: "Media", method: "POST", path: "/api/media/control", desc: "Send any MediaControlAction JSON to the connected phone.", body: { command: "play" }, presets: [
         { label: "Play", body: { command: "play" } },
         { label: "Pause", body: { command: "pause" } },
@@ -599,13 +636,28 @@
       );
     }
 
+    function detectBase64Mime(b64) {
+      return b64 && b64.startsWith("/9j/") ? "image/jpeg" : "image/png";
+    }
+
     function updateMediaPreview(raw) {
       const media = raw?.data?.artwork_png ? raw.data : raw?.peer_media?.artwork_png ? raw.peer_media : null;
       const box = $("mediaPreview");
       if (media && media.artwork_png) {
-        $("mediaArtImg").src = "data:image/png;base64," + media.artwork_png;
-        $("mediaPreviewText").textContent =
-          `Artwork preview · ${media.title || "Untitled"} — ${media.artist || media.app_name || ""} (${media.artwork_png.length} b64 chars)`;
+        const mime = detectBase64Mime(media.artwork_png);
+        const fmt = mime === "image/jpeg" ? "JPEG" : "PNG";
+        const img = $("mediaArtImg");
+        img.onload = () => {
+          const kb = ((media.artwork_png.length * 3) / 4 / 1024).toFixed(1);
+          $("mediaPreviewText").textContent =
+            `${media.title || "Untitled"} — ${media.artist || media.app_name || ""} · ${img.naturalWidth}×${img.naturalHeight} px · ${fmt} · ~${kb} KiB`;
+        };
+        img.src = `data:${mime};base64,${media.artwork_png}`;
+        img.onclick = () => {
+          const artIdx = ENDPOINTS.findIndex((e) => e.path === "/api/media/artwork");
+          if (artIdx >= 0) selectEndpoint(artIdx, true);
+        };
+        $("openArtLink").href = `/api/media/artwork?t=${Date.now()}`;
         box.style.display = "flex";
       } else {
         box.style.display = "none";
@@ -614,9 +666,13 @@
 
     function renderResponse() {
       if (lastRawJson === null) return;
+      $("imgViewer").style.display = "none";
+      $("jsonOut").style.display = "block";
       updateMediaPreview(lastRawJson);
       $("jsonOut").innerHTML = highlightJson(sanitizeForDisplay(lastRawJson));
     }
+
+    let lastBlobUrl = null;
 
     async function sendRequest() {
       const method = activeEp.method;
@@ -630,13 +686,35 @@
       const t0 = performance.now();
       try {
         const res = await fetch(path, opts);
-        const text = await res.text();
+        const ct = res.headers.get("content-type") || "";
         const ms = Math.round(performance.now() - t0);
         const st = $("respStatus");
         st.textContent = `${res.status} ${res.statusText}`;
         st.className = "status-code " + (res.status < 300 ? "s2" : res.status < 500 ? "s4" : "s5");
         $("respLatency").textContent = `${ms} ms`;
+
+        if (ct.startsWith("image/")) {
+          const blob = await res.blob();
+          $("respSize").textContent = blob.size > 1024 ? `${(blob.size / 1024).toFixed(1)} KiB` : `${blob.size} B`;
+          if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
+          lastBlobUrl = URL.createObjectURL(blob);
+          lastRawJson = null;
+          $("mediaPreview").style.display = "none";
+          $("jsonOut").style.display = "none";
+          $("imgViewer").style.display = "flex";
+          const fullImg = $("fullImg");
+          fullImg.onload = () => {
+            const fmt = ct.includes("jpeg") ? "JPEG" : "PNG";
+            $("fullImgMeta").textContent = `${fullImg.naturalWidth} × ${fullImg.naturalHeight} px · ${fmt} · ${(blob.size / 1024).toFixed(1)} KiB`;
+          };
+          fullImg.src = lastBlobUrl;
+          return;
+        }
+
+        const text = await res.text();
         $("respSize").textContent = text.length > 1024 ? `${(text.length / 1024).toFixed(1)} KiB` : `${text.length} B`;
+        $("imgViewer").style.display = "none";
+        $("jsonOut").style.display = "block";
         try {
           lastRawJson = JSON.parse(text);
           renderResponse();
@@ -648,6 +726,8 @@
       } catch (err) {
         $("respStatus").textContent = "NET ERR";
         $("respStatus").className = "status-code s5";
+        $("imgViewer").style.display = "none";
+        $("jsonOut").style.display = "block";
         $("jsonOut").textContent = String(err);
       }
     }

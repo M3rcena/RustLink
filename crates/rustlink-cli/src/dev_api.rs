@@ -5,6 +5,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use rustlink_bluetooth::BtAddress;
 use rustlink_ipc::{IpcClient, IpcRequest, IpcResponse};
 use rustlink_protocol::MediaControlAction;
@@ -266,6 +268,7 @@ async fn dispatch_route(req: &HttpRequest, socket_path: &Path) -> HttpResponse {
             proxy_ipc(socket_path, &IpcRequest::GetPeerTelemetry).await
         }
         ("GET", "/api/media") => proxy_ipc(socket_path, &IpcRequest::GetPeerMedia).await,
+        ("GET", "/api/media/artwork") => handle_media_artwork(socket_path).await,
         ("GET", "/api/notifications") => {
             proxy_ipc(socket_path, &IpcRequest::ListNotifications).await
         }
@@ -380,6 +383,49 @@ async fn proxy_ipc(socket_path: &Path, req: &IpcRequest) -> HttpResponse {
             Err(err) => HttpResponse::error(500, format!("response serialization failed: {err}")),
         },
         Err(err) => HttpResponse::error(502, format!("daemon IPC error: {err}")),
+    }
+}
+
+async fn handle_media_artwork(socket_path: &Path) -> HttpResponse {
+    let mut client = match IpcClient::connect(socket_path).await {
+        Ok(c) => c,
+        Err(err) => {
+            return HttpResponse::error(
+                502,
+                format!("cannot reach rustlinkd at {}: {err}", socket_path.display()),
+            );
+        }
+    };
+
+    let media = match client.request(&IpcRequest::GetPeerMedia).await {
+        Ok(IpcResponse::PeerMedia(Some(m))) => m,
+        Ok(IpcResponse::PeerMedia(None)) => {
+            return HttpResponse::error(404, "no active media session");
+        }
+        Ok(IpcResponse::Error { message, .. }) => return HttpResponse::error(400, message),
+        Ok(_) => return HttpResponse::error(500, "unexpected IPC response"),
+        Err(err) => return HttpResponse::error(502, format!("daemon IPC error: {err}")),
+    };
+
+    let Some(b64) = media.artwork_png.as_deref() else {
+        return HttpResponse::error(404, "active media session has no artwork");
+    };
+    let Ok(bytes) = STANDARD.decode(b64.as_bytes()) else {
+        return HttpResponse::error(500, "stored artwork base64 is invalid");
+    };
+
+    let content_type =
+        if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+            "image/jpeg"
+        } else {
+            "image/png"
+        };
+
+    HttpResponse {
+        status: 200,
+        reason: "OK",
+        content_type,
+        body: bytes,
     }
 }
 

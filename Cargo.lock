@@ -4165,6 +4165,7 @@ dependencies = [
 name = "rustlink-cli"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "clap",
  "rustlink-bluetooth",
  "rustlink-core",
@@ -4270,6 +4271,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zbus",
+ "zune-jpeg",
 ]
 
 [[package]]

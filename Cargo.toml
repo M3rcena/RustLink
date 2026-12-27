@@ -36,6 +36,7 @@ slint-build = "1.19"
 qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 png = { version = "0.18.1", default-features = false }
+zune-jpeg = { version = "0.5.19", default-features = false }
 
 # Async runtime & networking
 tokio = { version = "1.55.0", default-features = false }
