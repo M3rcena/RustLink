@@ -115,6 +115,7 @@ data class MediaState(
     @SerialName("position_ms") val positionMs: Long = 0,
     @SerialName("duration_ms") val durationMs: Long = 0,
     @SerialName("timestamp_ms") val timestampMs: Long = System.currentTimeMillis(),
+    @SerialName("artwork_png") val artworkPng: String? = null,
 )
 
 @Serializable

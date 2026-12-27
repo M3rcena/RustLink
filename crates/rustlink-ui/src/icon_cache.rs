@@ -5,7 +5,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
-const MAX_DECODED_ICON_DIM: u32 = 128;
+const MAX_DECODED_ICON_DIM: u32 = 256;
 const MAX_CACHED_ICONS: usize = 96;
 
 /// Decoded 8-bit RGBA image ready for Slint rendering or D-Bus `image-data`.

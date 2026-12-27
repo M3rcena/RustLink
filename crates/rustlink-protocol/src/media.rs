@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::device::sanitize_device_name;
 
+/// Maximum base64 byte length accepted for track album artwork PNG (~72 KiB decoded).
+pub const MAX_MEDIA_ARTWORK_B64_LEN: usize = 98_304;
+
 /// Playback status reported by the phone's active Android `MediaSession`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,6 +47,9 @@ pub struct MediaState {
     pub duration_ms: u64,
     #[serde(default)]
     pub timestamp_ms: u64,
+    /// Optional base64-encoded PNG of the track's album art (or player app icon fallback).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artwork_png: Option<String>,
 }
 
 impl MediaState {
@@ -61,6 +67,7 @@ impl MediaState {
         if self.duration_ms > 0 && self.position_ms > self.duration_ms {
             self.position_ms = self.duration_ms;
         }
+        self.artwork_png = self.artwork_png.as_deref().and_then(sanitize_artwork_b64);
         self
     }
 
@@ -70,6 +77,17 @@ impl MediaState {
             MediaPlaybackState::Playing | MediaPlaybackState::Paused
         ) || !self.title.is_empty()
     }
+}
+
+fn sanitize_artwork_b64(raw: &str) -> Option<String> {
+    let compact: String = raw.chars().filter(|ch| !ch.is_ascii_whitespace()).collect();
+    if compact.is_empty() || compact.len() > MAX_MEDIA_ARTWORK_B64_LEN {
+        return None;
+    }
+    let valid = compact
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_'));
+    valid.then_some(compact)
 }
 
 fn clean_optional(raw: &str, max_bytes: usize) -> String {
@@ -101,11 +119,13 @@ mod tests {
             position_ms: 400_000,
             duration_ms: 354_000,
             timestamp_ms: 1_700_000_000_000,
+            artwork_png: Some("iVBORw0KGgo=".to_owned()),
         };
         let clean = raw.sanitized();
         assert_eq!(clean.title, "Bohemian Rhapsody");
         assert_eq!(clean.artist, "Queen");
         assert_eq!(clean.position_ms, 354_000);
+        assert_eq!(clean.artwork_png.as_deref(), Some("iVBORw0KGgo="));
         assert!(clean.is_active());
     }
 }

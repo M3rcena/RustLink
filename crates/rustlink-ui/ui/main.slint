@@ -284,6 +284,12 @@ export component MainWindow inherits Window {
     in-out property <string> linked_media_title: "";
     in-out property <string> linked_media_artist: "";
     in-out property <string> linked_media_album: "";
+    in-out property <string> linked_media_app: "";
+    in-out property <image> linked_media_artwork;
+    in-out property <bool> linked_has_media_artwork: false;
+    in-out property <float> linked_media_progress: 0.0;
+    in-out property <string> linked_media_position_text: "";
+    in-out property <string> linked_media_duration_text: "";
     in-out property <bool> linked_has_hfp: false;
     in-out property <bool> linked_has_pbap: false;
     in-out property <bool> linked_has_map: false;
@@ -710,6 +716,10 @@ export component MainWindow inherits Window {
                     media_status: root.linked_media_status;
                     media_title: root.linked_media_title;
                     media_artist: root.linked_media_artist;
+                    media_app: root.linked_media_app;
+                    media_artwork: root.linked_media_artwork;
+                    has_media_artwork: root.linked_has_media_artwork;
+                    media_progress: root.linked_media_progress;
                     notifications: root.notifications;
                     call_previews: root.call_previews;
                     message_previews: root.message_previews;
@@ -783,6 +793,12 @@ export component MainWindow inherits Window {
                         media_title: root.linked_media_title;
                         media_artist: root.linked_media_artist;
                         media_album: root.linked_media_album;
+                        media_app: root.linked_media_app;
+                        media_artwork: root.linked_media_artwork;
+                        has_media_artwork: root.linked_has_media_artwork;
+                        media_progress: root.linked_media_progress;
+                        media_position_text: root.linked_media_position_text;
+                        media_duration_text: root.linked_media_duration_text;
                         media_command(cmd) => { root.linked_media_command(cmd); }
                     }
 

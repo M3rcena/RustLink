@@ -2,18 +2,24 @@ package io.rustlink.android.service
 
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import io.rustlink.android.protocol.MediaState
+import java.io.ByteArrayOutputStream
 
 /**
  * Tracks system-wide Android media sessions (phone speaker, wired/BT earbuds,
  * or Bluetooth audio) via `MediaSessionManager` using the notification listener
- * component, streaming live metadata and executing remote playback controls.
+ * component, streaming live metadata, track artwork, and remote playback controls.
  */
 class PhoneMediaController(
     private val context: Context,
@@ -24,6 +30,10 @@ class PhoneMediaController(
     private var sessionManager: MediaSessionManager? = null
     private val registeredControllers = mutableListOf<MediaController>()
     private var started = false
+
+    // Cache encoded artwork by track identity so play/pause updates don't re-compress PNGs.
+    private var lastArtKey: String? = null
+    private var lastArtBase64: String? = null
 
     private val controllerCallback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) {
@@ -173,6 +183,8 @@ class PhoneMediaController(
             return MediaState(status = "idle")
         }
 
+        val artworkPng = resolveArtworkBase64(primary.packageName, meta, title, artist, album)
+
         return MediaState(
             status = status,
             title = title,
@@ -182,7 +194,96 @@ class PhoneMediaController(
             positionMs = position,
             durationMs = duration,
             timestampMs = System.currentTimeMillis(),
+            artworkPng = artworkPng,
         )
+    }
+
+    private fun resolveArtworkBase64(
+        pkg: String,
+        meta: MediaMetadata?,
+        title: String,
+        artist: String,
+        album: String,
+    ): String? {
+        val hasInlineArt = meta != null && (
+            meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) != null ||
+                meta.getBitmap(MediaMetadata.METADATA_KEY_ART) != null ||
+                meta.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON) != null
+            )
+        val cacheKey = "$pkg|$title|$artist|$album|$hasInlineArt"
+        if (cacheKey == lastArtKey) {
+            return lastArtBase64
+        }
+
+        val trackBitmap = extractTrackBitmap(meta)
+        val encoded = if (trackBitmap != null) {
+            encodeSquarePngBase64(trackBitmap, ARTWORK_SIZE_PX)
+        } else {
+            // Fallback to the media app's launcher icon if the player didn't publish album art.
+            encodeAppIconFallback(pkg)
+        }
+
+        lastArtKey = cacheKey
+        lastArtBase64 = encoded
+        return encoded
+    }
+
+    private fun extractTrackBitmap(meta: MediaMetadata?): Bitmap? {
+        if (meta == null) return null
+        val direct = meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: meta.getBitmap(MediaMetadata.METADATA_KEY_ART)
+            ?: meta.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
+        if (direct != null) return direct
+
+        val uriStr = meta.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)
+            ?: meta.getString(MediaMetadata.METADATA_KEY_ART_URI)
+            ?: meta.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI)
+            ?: return null
+
+        val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return null
+        // Only decode local content:// or file:// URIs to avoid blocking on network I/O.
+        if (uri.scheme != "content" && uri.scheme != "file") return null
+
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream)
+            }
+        }.getOrNull()
+    }
+
+    private fun encodeAppIconFallback(pkg: String): String? = runCatching {
+        val drawable = context.packageManager.getApplicationIcon(pkg)
+        val bmp = Bitmap.createBitmap(ARTWORK_SIZE_PX, ARTWORK_SIZE_PX, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawable.setBounds(0, 0, ARTWORK_SIZE_PX, ARTWORK_SIZE_PX)
+        drawable.draw(canvas)
+        val encoded = bitmapToPngBase64(bmp)
+        bmp.recycle()
+        encoded
+    }.getOrNull()
+
+    private fun encodeSquarePngBase64(source: Bitmap, targetPx: Int): String? = runCatching {
+        val side = minOf(source.width, source.height).coerceAtLeast(1)
+        val xOff = (source.width - side) / 2
+        val yOff = (source.height - side) / 2
+        val cropped = Bitmap.createBitmap(source, xOff, yOff, side, side)
+        val scaled = Bitmap.createScaledBitmap(cropped, targetPx, targetPx, true)
+        if (cropped !== source && cropped !== scaled) {
+            cropped.recycle()
+        }
+        val encoded = bitmapToPngBase64(scaled)
+        if (scaled !== source) {
+            scaled.recycle()
+        }
+        encoded
+    }.getOrNull()
+
+    private fun bitmapToPngBase64(bmp: Bitmap): String? {
+        val baos = ByteArrayOutputStream(8192)
+        bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
+        val bytes = baos.toByteArray()
+        if (bytes.size > MAX_ARTWORK_RAW_BYTES) return null
+        return Base64.encodeToString(bytes, Base64.NO_WRAP)
     }
 
     private fun isPlaying(pb: PlaybackState?): Boolean =
@@ -195,5 +296,10 @@ class PhoneMediaController(
         val t = meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
             ?: meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
         return !t.isNullOrBlank()
+    }
+
+    companion object {
+        private const val ARTWORK_SIZE_PX = 96
+        private const val MAX_ARTWORK_RAW_BYTES = 64 * 1024
     }
 }

@@ -785,6 +785,7 @@ fn apply_snapshot_direct(
         snap.peer_telemetry.as_ref(),
         snap.peer_media.as_ref(),
         st.connected_peers > 0,
+        icon_cache,
     );
     apply_notifications(win, &snap.notifications, icon_cache);
     apply_calls(win, &snap.calls);
@@ -927,6 +928,7 @@ fn apply_linked_phone(
     peer_telemetry: Option<&PeerTelemetryInfo>,
     peer_media: Option<&MediaState>,
     companion_connected: bool,
+    icon_cache: &Arc<Mutex<SlintIconCache>>,
 ) {
     let Some(info) = linked else {
         win.set_is_phone_linked(false);
@@ -966,7 +968,7 @@ fn apply_linked_phone(
                 .into(),
         );
 
-        apply_linked_media(win, peer_media, live.media.as_ref());
+        apply_linked_media(win, peer_media, live.media.as_ref(), icon_cache);
         apply_linked_profiles(win, &live.profiles);
     } else {
         win.set_linked_phone_name(info.name.as_str().into());
@@ -978,7 +980,7 @@ fn apply_linked_phone(
         win.set_linked_battery_exact(exact_pct.is_some());
         win.set_linked_battery_charging(exact_charging.unwrap_or(false));
         win.set_linked_rssi_text(String::new().into());
-        apply_linked_media(win, peer_media, None);
+        apply_linked_media(win, peer_media, None, icon_cache);
         apply_linked_profiles(win, &[]);
     }
 }
@@ -1129,10 +1131,32 @@ fn clean_media_field(v: Option<&str>) -> &str {
     }
 }
 
+fn clear_linked_media(win: &MainWindow) {
+    win.set_linked_has_media(false);
+    win.set_linked_media_status("idle".into());
+    win.set_linked_media_title(String::new().into());
+    win.set_linked_media_artist(String::new().into());
+    win.set_linked_media_album(String::new().into());
+    win.set_linked_media_app(String::new().into());
+    win.set_linked_has_media_artwork(false);
+    win.set_linked_media_artwork(Image::default());
+    win.set_linked_media_progress(0.0);
+    win.set_linked_media_position_text(String::new().into());
+    win.set_linked_media_duration_text(String::new().into());
+}
+
+fn format_media_clock(ms: u64) -> String {
+    let total_secs = ms / 1000;
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    format!("{mins}:{secs:02}")
+}
+
 fn apply_linked_media(
     win: &MainWindow,
     peer_media: Option<&MediaState>,
     bt_media: Option<&rustlink_bluetooth::BtMediaInfo>,
+    icon_cache: &Arc<Mutex<SlintIconCache>>,
 ) {
     // Prefer companion MediaSession telemetry (captures phone speaker, earbuds,
     // and Bluetooth audio), falling back to BlueZ AVRCP when companion media is absent.
@@ -1153,20 +1177,43 @@ fn apply_linked_media(
             } else {
                 pm.artist.as_str()
             };
+            let decoded_art = pm.artwork_png.as_deref().and_then(|b64| {
+                let key = format!("media:{}|{}|{}", pm.app_name, pm.title, b64.len());
+                icon_cache
+                    .lock()
+                    .ok()
+                    .and_then(|mut cache| cache.image_for(&key, b64))
+            });
+            let (progress, pos_text, dur_text) = if pm.duration_ms > 0 {
+                #[allow(clippy::cast_precision_loss)]
+                let ratio = (pm.position_ms as f64 / pm.duration_ms as f64).clamp(0.0, 1.0);
+                #[allow(clippy::cast_possible_truncation)]
+                let ratio_f32 = ratio as f32;
+                (
+                    ratio_f32,
+                    format_media_clock(pm.position_ms),
+                    format_media_clock(pm.duration_ms),
+                )
+            } else {
+                (0.0, String::new(), String::new())
+            };
+
             win.set_linked_has_media(true);
             win.set_linked_media_status(status.into());
             win.set_linked_media_title(display_title.into());
             win.set_linked_media_artist(artist.into());
             win.set_linked_media_album(pm.album.as_str().into());
+            win.set_linked_media_app(pm.app_name.as_str().into());
+            win.set_linked_has_media_artwork(decoded_art.is_some());
+            win.set_linked_media_artwork(decoded_art.unwrap_or_else(Image::default));
+            win.set_linked_media_progress(progress);
+            win.set_linked_media_position_text(pos_text.into());
+            win.set_linked_media_duration_text(dur_text.into());
             return;
         }
         // If the companion explicitly reported idle/stopped, clear stale media unless AVRCP is playing.
         if bt_media.and_then(|b| b.status.as_deref()) != Some("playing") {
-            win.set_linked_has_media(false);
-            win.set_linked_media_status("idle".into());
-            win.set_linked_media_title(String::new().into());
-            win.set_linked_media_artist(String::new().into());
-            win.set_linked_media_album(String::new().into());
+            clear_linked_media(win);
             return;
         }
     }
@@ -1176,11 +1223,7 @@ fn apply_linked_media(
         let title = clean_media_field(m.title.as_deref());
         let is_active_playback = status == "playing" || status == "paused";
         if !is_active_playback && title.is_empty() {
-            win.set_linked_has_media(false);
-            win.set_linked_media_status("idle".into());
-            win.set_linked_media_title(String::new().into());
-            win.set_linked_media_artist(String::new().into());
-            win.set_linked_media_album(String::new().into());
+            clear_linked_media(win);
             return;
         }
         let display_title = if title.is_empty() && status == "playing" {
@@ -1193,12 +1236,14 @@ fn apply_linked_media(
         win.set_linked_media_title(display_title.into());
         win.set_linked_media_artist(clean_media_field(m.artist.as_deref()).into());
         win.set_linked_media_album(clean_media_field(m.album.as_deref()).into());
+        win.set_linked_media_app(String::new().into());
+        win.set_linked_has_media_artwork(false);
+        win.set_linked_media_artwork(Image::default());
+        win.set_linked_media_progress(0.0);
+        win.set_linked_media_position_text(String::new().into());
+        win.set_linked_media_duration_text(String::new().into());
     } else {
-        win.set_linked_has_media(false);
-        win.set_linked_media_status("idle".into());
-        win.set_linked_media_title(String::new().into());
-        win.set_linked_media_artist(String::new().into());
-        win.set_linked_media_album(String::new().into());
+        clear_linked_media(win);
     }
 }
 
