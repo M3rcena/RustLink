@@ -42,6 +42,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
@@ -56,9 +57,13 @@ import kotlinx.serialization.json.longOrNull
 class RustLinkService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var sessionJob: Job? = null
+    private val sessionGen = AtomicLong(0)
 
     @Volatile
     private var activeSession: RustLinkSession? = null
+
+    @Volatile
+    private var activeTargetAddress: String? = null
 
     @Volatile
     private var pairingCompletedInSession: Boolean = false
@@ -217,6 +222,15 @@ class RustLinkService : Service() {
                 val fp = intent.getStringExtra(EXTRA_FINGERPRINT).orEmpty()
                 val requestPair = intent.getBooleanExtra(EXTRA_REQUEST_PAIR, false)
 
+                // Never tear down an already-connecting or active session to the same PC
+                // when an OS broadcast (ACTION_ACL_CONNECTED) or onResume fires redundantly.
+                if (!requestPair &&
+                    sessionJob?.isActive == true &&
+                    activeTargetAddress.equals(bt, ignoreCase = true)
+                ) {
+                    return START_STICKY
+                }
+
                 val wasBonded = if (requestPair) {
                     true
                 } else {
@@ -285,6 +299,8 @@ class RustLinkService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun connectToPc(pc: SavedPc, requestPair: Boolean) {
+        val myGen = sessionGen.incrementAndGet()
+        activeTargetAddress = pc.btAddress
         sessionJob?.cancel()
         activeSession?.close()
         activeSession = null
@@ -332,6 +348,7 @@ class RustLinkService : Service() {
                     }
 
                     var rejectedDuringPair = false
+                    var localSession: RustLinkSession? = null
                     try {
                         val identity = DeviceIdentityStore.loadOrCreate(applicationContext)
                         val conn = BtTlsClient.connect(
@@ -342,6 +359,7 @@ class RustLinkService : Service() {
                             expectedFingerprintHex = currentPc.pinnedFingerprintHex.takeIf { it.length == 64 },
                         )
                         val session = RustLinkSession(conn, identity)
+                        localSession = session
                         activeSession = session
                         acquireSessionWakeLock()
 
@@ -397,9 +415,11 @@ class RustLinkService : Service() {
                             }
                         }
                     } finally {
-                        releaseSessionWakeLock()
-                        activeSession?.close()
-                        activeSession = null
+                        localSession?.close()
+                        if (activeSession === localSession) {
+                            releaseSessionWakeLock()
+                            activeSession = null
+                        }
                     }
 
                     // Stop immediately if pairing failed/rejected, user disconnected, or device was unpaired.
@@ -435,11 +455,16 @@ class RustLinkService : Service() {
                     delay(waitMs)
                 }
             } finally {
-                lastNotificationText = null
-                activeSession?.close()
-                activeSession = null
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                // Only tear down the foreground service if no newer connectToPc()
+                // superseded this coroutine.
+                if (sessionGen.get() == myGen) {
+                    lastNotificationText = null
+                    activeTargetAddress = null
+                    activeSession?.close()
+                    activeSession = null
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
             }
         }
     }
@@ -461,26 +486,34 @@ class RustLinkService : Service() {
             session.sendTelemetryReport(phoneTelemetry)
             session.requestHostTelemetry()
             RustLinkNotificationService.ensureBound(applicationContext)
-            val activeNotifs = RustLinkNotificationService.snapshotActive()
-            if (activeNotifs.isNotEmpty()) {
-                session.sendNotificationSync(activeNotifs)
+        }
+
+        // Run heavier ContentResolver syncs asynchronously so the RFCOMM reader
+        // loop starts immediately without blocking on SMS/contacts decoding.
+        scope.launch {
+            if (activeSession !== session) return@launch
+            runCatching {
+                val activeNotifs = RustLinkNotificationService.snapshotActive()
+                if (activeNotifs.isNotEmpty()) {
+                    session.sendNotificationSync(activeNotifs)
+                }
+                val recentCalls = PhoneDataReader.readRecentCalls(applicationContext)
+                if (recentCalls.isNotEmpty()) {
+                    session.sendCallsSync(recentCalls)
+                }
+                val smsThreads = PhoneDataReader.readSmsThreads(applicationContext)
+                if (smsThreads.isNotEmpty()) {
+                    session.sendMessagesSync(smsThreads)
+                }
+                val contacts = PhoneDataReader.readContacts(applicationContext)
+                val sims = PhoneDataReader.readSimCards(applicationContext)
+                if (contacts.isNotEmpty() || sims.isNotEmpty()) {
+                    session.sendSmsMeta(contacts, sims)
+                }
+                mediaController?.resetArtworkSync()
+                mediaController?.start()
+                mediaController?.snapshot()?.let { session.sendMediaReport(it) }
             }
-            val recentCalls = PhoneDataReader.readRecentCalls(applicationContext)
-            if (recentCalls.isNotEmpty()) {
-                session.sendCallsSync(recentCalls)
-            }
-            val smsThreads = PhoneDataReader.readSmsThreads(applicationContext)
-            if (smsThreads.isNotEmpty()) {
-                session.sendMessagesSync(smsThreads)
-            }
-            val contacts = PhoneDataReader.readContacts(applicationContext)
-            val sims = PhoneDataReader.readSimCards(applicationContext)
-            if (contacts.isNotEmpty() || sims.isNotEmpty()) {
-                session.sendSmsMeta(contacts, sims)
-            }
-            mediaController?.resetArtworkSync()
-            mediaController?.start()
-            mediaController?.snapshot()?.let { session.sendMediaReport(it) }
         }
     }
 
@@ -634,7 +667,13 @@ class RustLinkService : Service() {
                     val subId = obj["subscription_id"]?.jsonPrimitive?.intOrNull
                     if (address.isNotEmpty() && text.isNotBlank()) {
                         scope.launch {
-                            val result = PhoneDataReader.sendSms(applicationContext, address, text, subId)
+                            val result = PhoneDataReader.sendSms(
+                                context = applicationContext,
+                                address = address,
+                                body = text,
+                                threadId = threadId,
+                                subscriptionId = subId,
+                            )
                             runCatching {
                                 session.sendSmsSent(
                                     ok = result.isSuccess,
@@ -643,17 +682,14 @@ class RustLinkService : Service() {
                                     error = result.exceptionOrNull()?.message,
                                 )
                             }
-                            if (result.isSuccess) {
-                                delay(700)
-                                runCatching {
-                                    session.sendMessagesSync(PhoneDataReader.readSmsThreads(applicationContext))
-                                    val targetThread = threadId ?: activeSmsThreadId
-                                    if (!targetThread.isNullOrBlank()) {
-                                        session.sendSmsThread(
-                                            targetThread,
-                                            PhoneDataReader.readThreadMessages(applicationContext, targetThread),
-                                        )
-                                    }
+                            runCatching {
+                                session.sendMessagesSync(PhoneDataReader.readSmsThreads(applicationContext))
+                                val targetThread = threadId ?: activeSmsThreadId
+                                if (!targetThread.isNullOrBlank()) {
+                                    session.sendSmsThread(
+                                        targetThread,
+                                        PhoneDataReader.readThreadMessages(applicationContext, targetThread),
+                                    )
                                 }
                             }
                         }

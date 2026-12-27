@@ -2,7 +2,12 @@ package io.rustlink.android.service
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -18,14 +23,18 @@ import io.rustlink.android.protocol.SimCardInfo
 import io.rustlink.android.protocol.SmsContact
 import io.rustlink.android.protocol.SmsMessage
 import io.rustlink.android.protocol.SmsThread
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Reads recent Android call log entries, SMS/MMS conversation threads, full
- * thread histories (including MMS photos), contacts, and dual-SIM slots, and
- * sends outgoing multipart SMS messages when runtime permissions are granted.
+ * Reads recent Android call log entries, active (non-archived) SMS/MMS threads,
+ * full thread histories (including MMS photos + SQLite outbox merging), contacts,
+ * and dual-SIM slots, and sends outgoing SMS via a 2-tier headless pipeline
+ * (`RemoteInput` default-app delegation -> API 31+ `SmsManager` with `sentIntent`).
  */
 object PhoneDataReader {
     private const val MAX_CALLS = 30
@@ -37,13 +46,27 @@ object PhoneDataReader {
     private const val AVATAR_MAX_BYTES = 16 * 1024
     private const val MMS_IMAGE_MAX_DIM_PX = 512
     private const val MMS_IMAGE_MAX_BYTES = 155 * 1024
+    private const val SENT_CONFIRM_TIMEOUT_MS = 15_000L
 
     private data class ContactLookup(
         val name: String,
         val avatarPng: String?,
     )
 
+    private data class ThreadVisibility(
+        val activeIds: Set<String>,
+        val archivedIds: Set<String>,
+        val authoritative: Boolean,
+    ) {
+        fun isVisible(threadId: String): Boolean {
+            if (threadId in archivedIds) return false
+            if (authoritative && activeIds.isNotEmpty() && threadId !in activeIds) return false
+            return true
+        }
+    }
+
     private val avatarCache = ConcurrentHashMap<String, String>()
+    private val sendRequestSeq = AtomicInteger(1)
 
     fun readRecentCalls(context: Context): List<CallLogEntry> {
         if (!hasPermission(context, Manifest.permission.READ_CALL_LOG)) {
@@ -123,6 +146,7 @@ object PhoneDataReader {
         }
         val canReadContacts = hasPermission(context, Manifest.permission.READ_CONTACTS)
         val contactCache = HashMap<String, ContactLookup>()
+        val visibility = queryThreadVisibility(context)
         val unreadCounts = countUnreadByThread(context)
         val seenThreads = LinkedHashMap<String, SmsThread>(MAX_SMS_THREADS)
 
@@ -139,7 +163,7 @@ object PhoneDataReader {
             context.contentResolver.query(
                 Telephony.Sms.CONTENT_URI,
                 projection,
-                null,
+                "${Telephony.Sms.TYPE} != ${Telephony.Sms.MESSAGE_TYPE_DRAFT}",
                 null,
                 "${Telephony.Sms.DATE} DESC",
             )?.use { cursor ->
@@ -155,6 +179,7 @@ object PhoneDataReader {
                     val address = if (idxAddr >= 0) cursor.getString(idxAddr).orEmpty().trim() else ""
                     val key = threadId.ifEmpty { address }
                     if (key.isEmpty() || seenThreads.containsKey(key)) continue
+                    if (threadId.isNotEmpty() && !visibility.isVisible(threadId)) continue
 
                     val body = if (idxBody >= 0) cursor.getString(idxBody).orEmpty().trim() else ""
                     val date = if (idxDate >= 0) cursor.getLong(idxDate).coerceAtLeast(0L) else 0L
@@ -186,9 +211,11 @@ object PhoneDataReader {
             }
         }
 
-        // Overlay newer MMS messages onto existing thread previews when a photo
-        // or MMS text arrived more recently than the last SMS in that thread.
+        // Overlay newer MMS messages onto active thread previews.
         mergeRecentMmsIntoThreads(context, seenThreads)
+        // Overlay RustLink-sent outbox messages so PC-sent replies stay visible
+        // in thread previews even when MIUI/Google Messages delays indexing.
+        mergeOutboxIntoThreads(context, seenThreads, canReadContacts, contactCache)
 
         return seenThreads.values
             .sortedByDescending { it.timestampMs }
@@ -203,8 +230,14 @@ object PhoneDataReader {
         if (cleanThread.isEmpty()) return emptyList()
 
         val combined = ArrayList<SmsMessage>(MAX_THREAD_MESSAGES)
-        readSmsMessagesForThread(context, cleanThread, combined)
-        readMmsMessagesForThread(context, cleanThread, combined)
+        if (!cleanThread.startsWith("outbox-")) {
+            readSmsMessagesForThread(context, cleanThread, combined)
+            readMmsMessagesForThread(context, cleanThread, combined)
+        }
+
+        val threadAddress = combined.lastOrNull { it.address.isNotBlank() }?.address
+            ?: resolveThreadAddress(context, cleanThread).first
+        SmsOutboxStore.mergeIntoMessages(context, cleanThread, threadAddress, combined)
 
         combined.sortBy { it.timestampMs }
         return if (combined.size > MAX_THREAD_MESSAGES) {
@@ -219,16 +252,21 @@ object PhoneDataReader {
             return "" to ""
         }
         var address = ""
-        runCatching {
-            context.contentResolver.query(
-                Telephony.Sms.CONTENT_URI,
-                arrayOf(Telephony.Sms.ADDRESS),
-                "${Telephony.Sms.THREAD_ID} = ?",
-                arrayOf(threadId),
-                "${Telephony.Sms.DATE} DESC",
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    address = cursor.getString(0).orEmpty().trim()
+        if (threadId.startsWith("outbox-")) {
+            address = SmsOutboxStore.queryForThread(context, threadId, "")
+                .lastOrNull()?.address.orEmpty()
+        } else {
+            runCatching {
+                context.contentResolver.query(
+                    Telephony.Sms.CONTENT_URI,
+                    arrayOf(Telephony.Sms.ADDRESS),
+                    "${Telephony.Sms.THREAD_ID} = ?",
+                    arrayOf(threadId),
+                    "${Telephony.Sms.DATE} DESC",
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        address = cursor.getString(0).orEmpty().trim()
+                    }
                 }
             }
         }
@@ -297,44 +335,275 @@ object PhoneDataReader {
         }.getOrDefault(emptyList())
     }
 
-    fun sendSms(
+    /**
+     * Sends an SMS using a 2-tier headless pipeline and persists the message in
+     * [SmsOutboxStore] so PC conversations remain consistent and deduplicated:
+     *
+     * 1. **Tier 1 (Default SMS App `RemoteInput`):** When no alternate SIM is
+     *    explicitly forced and an active notification from the default SMS app
+     *    matches this recipient, replies silently through Google Messages itself
+     *    (persists in `bugle_db` and supports RCS even while locked).
+     * 2. **Tier 2 (Modern API 31+ `SmsManager` + `sentIntent`):** Explicitly binds
+     *    to the requested or default SMS subscription ID via `createForSubscriptionId`
+     *    and awaits real carrier confirmation via `PendingIntent`.
+     */
+    suspend fun sendSms(
         context: Context,
         address: String,
         body: String,
+        threadId: String?,
         subscriptionId: Int?,
     ): Result<Unit> {
-        if (!hasPermission(context, Manifest.permission.SEND_SMS)) {
-            return Result.failure(SecurityException("SEND_SMS permission not granted on phone"))
-        }
         val recipient = address.trim()
         val message = body.trim()
         if (recipient.isEmpty() || message.isEmpty()) {
             return Result.failure(IllegalArgumentException("Recipient and message body are required"))
         }
 
-        return runCatching {
-            val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val base = context.getSystemService(SmsManager::class.java)
-                    ?: error("SmsManager unavailable")
-                if (subscriptionId != null && subscriptionId >= 0) {
-                    base.createForSubscriptionId(subscriptionId)
-                } else {
-                    base
-                }
+        val now = System.currentTimeMillis()
+        val reqId = sendRequestSeq.getAndIncrement()
+        val outboxId = "outbox-$now-$reqId"
+        val resolvedThreadId = threadId?.trim().orEmpty().ifEmpty {
+            findThreadIdForAddress(context, recipient) ?: "outbox-${SmsOutboxStore.normalizeTail(recipient)}"
+        }
+        SmsOutboxStore.recordOutgoing(
+            context = context,
+            id = outboxId,
+            threadId = resolvedThreadId,
+            address = recipient,
+            body = message,
+            timestampMs = now,
+            status = "sending",
+        )
+
+        // Tier 1: Delegate silently through the Default SMS App's active RemoteInput
+        // notification when using the default SIM so Google Messages shows it natively.
+        if (subscriptionId == null) {
+            val contactName = if (hasPermission(context, Manifest.permission.READ_CONTACTS)) {
+                lookupContact(context, recipient, includeAvatar = false).name
             } else {
-                @Suppress("DEPRECATION")
-                if (subscriptionId != null && subscriptionId >= 0) {
-                    SmsManager.getSmsManagerForSubscriptionId(subscriptionId)
-                } else {
-                    SmsManager.getDefault()
-                }
+                ""
+            }
+            if (RustLinkNotificationService.replySmsNotificationIfAvailable(recipient, contactName, message)) {
+                SmsOutboxStore.updateStatus(context, outboxId, "sent")
+                return Result.success(Unit)
+            }
+        }
+
+        // Tier 2: Direct carrier transmit via API 31+ SmsManager + explicit subId + sentIntent.
+        if (!hasPermission(context, Manifest.permission.SEND_SMS)) {
+            SmsOutboxStore.updateStatus(context, outboxId, "failed")
+            return Result.failure(SecurityException("SEND_SMS permission not granted on phone"))
+        }
+
+        val smsManager = resolveSmsManager(context, subscriptionId)
+            ?: run {
+                SmsOutboxStore.updateStatus(context, outboxId, "failed")
+                return Result.failure(IllegalStateException("SmsManager unavailable"))
             }
 
-            val parts = smsManager.divideMessage(message)
-            if (parts.size > 1) {
-                smsManager.sendMultipartTextMessage(recipient, null, parts, null, null)
+        val sendResult = sendWithConfirmation(context, smsManager, recipient, message, reqId)
+        SmsOutboxStore.updateStatus(
+            context,
+            outboxId,
+            if (sendResult.isSuccess) "sent" else "failed",
+        )
+        return sendResult
+    }
+
+    private fun resolveSmsManager(context: Context, requestedSubId: Int?): SmsManager? {
+        val defaultSubId = SubscriptionManager.getDefaultSmsSubscriptionId()
+            .takeIf { it != SubscriptionManager.INVALID_SUBSCRIPTION_ID && it >= 0 }
+        val targetSubId = requestedSubId?.takeIf { it >= 0 } ?: defaultSubId
+
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val base = context.getSystemService(SmsManager::class.java) ?: return null
+            if (targetSubId != null) base.createForSubscriptionId(targetSubId) else base
+        } else {
+            @Suppress("DEPRECATION")
+            if (targetSubId != null) {
+                SmsManager.getSmsManagerForSubscriptionId(targetSubId)
             } else {
-                smsManager.sendTextMessage(recipient, null, message, null, null)
+                SmsManager.getDefault()
+            }
+        }
+    }
+
+    private suspend fun sendWithConfirmation(
+        context: Context,
+        smsManager: SmsManager,
+        recipient: String,
+        message: String,
+        reqId: Int,
+    ): Result<Unit> {
+        val parts = smsManager.divideMessage(message)
+        val totalParts = parts.size.coerceAtLeast(1)
+        val action = "io.rustlink.android.SMS_SENT.$reqId"
+        val remaining = AtomicInteger(totalParts)
+        val deferred = CompletableDeferred<Result<Unit>>()
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val code = resultCode
+                if (code != Activity.RESULT_OK) {
+                    deferred.complete(Result.failure(IllegalStateException(describeSmsError(code))))
+                } else if (remaining.decrementAndGet() <= 0) {
+                    deferred.complete(Result.success(Unit))
+                }
+            }
+        }
+
+        val appCtx = context.applicationContext
+        ContextCompat.registerReceiver(
+            appCtx,
+            receiver,
+            IntentFilter(action),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+
+        return try {
+            val piFlags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT
+            if (parts.size > 1) {
+                val sentIntents = ArrayList<PendingIntent>(parts.size)
+                for (i in parts.indices) {
+                    val sentIntent = Intent(action).setPackage(appCtx.packageName)
+                    sentIntents.add(
+                        PendingIntent.getBroadcast(appCtx, reqId * 32 + i, sentIntent, piFlags),
+                    )
+                }
+                smsManager.sendMultipartTextMessage(recipient, null, parts, sentIntents, null)
+            } else {
+                val sentIntent = Intent(action).setPackage(appCtx.packageName)
+                val pi = PendingIntent.getBroadcast(appCtx, reqId * 32, sentIntent, piFlags)
+                smsManager.sendTextMessage(recipient, null, message, pi, null)
+            }
+
+            // Carrier confirmation arrives within ~1–4 s; if the modem stays
+            // silent past the timeout, assume queued without throwing a false error.
+            withTimeoutOrNull(SENT_CONFIRM_TIMEOUT_MS) { deferred.await() }
+                ?: Result.success(Unit)
+        } catch (err: Exception) {
+            Result.failure(err)
+        } finally {
+            runCatching { appCtx.unregisterReceiver(receiver) }
+        }
+    }
+
+    private fun describeSmsError(resultCode: Int): String = when (resultCode) {
+        SmsManager.RESULT_ERROR_NO_SERVICE -> "SMS failed: no cellular service"
+        SmsManager.RESULT_ERROR_RADIO_OFF -> "SMS failed: airplane mode / cellular radio off"
+        SmsManager.RESULT_ERROR_NULL_PDU -> "SMS failed: invalid PDU"
+        SmsManager.RESULT_ERROR_LIMIT_EXCEEDED -> "SMS failed: carrier rate limit reached"
+        SmsManager.RESULT_ERROR_SHORT_CODE_NOT_ALLOWED -> "SMS failed: short code blocked"
+        SmsManager.RESULT_ERROR_SHORT_CODE_NEVER_ALLOWED -> "SMS failed: short code permanently blocked"
+        else -> "SMS failed to send (carrier code $resultCode)"
+    }
+
+    private fun queryThreadVisibility(context: Context): ThreadVisibility {
+        val activeIds = HashSet<String>()
+        val archivedIds = HashSet<String>()
+        var succeeded = false
+        runCatching {
+            context.contentResolver.query(
+                Uri.parse("content://mms-sms/conversations?simple=true"),
+                arrayOf("_id", "archived"),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                val idxId = cursor.getColumnIndex("_id")
+                val idxArchived = cursor.getColumnIndex("archived")
+                if (idxId >= 0) {
+                    succeeded = true
+                    while (cursor.moveToNext()) {
+                        val tid = cursor.getString(idxId).orEmpty()
+                        if (tid.isEmpty()) continue
+                        val archived = idxArchived >= 0 && cursor.getInt(idxArchived) != 0
+                        if (archived) {
+                            archivedIds.add(tid)
+                        } else {
+                            activeIds.add(tid)
+                        }
+                    }
+                }
+            }
+        }
+        return ThreadVisibility(
+            activeIds = activeIds,
+            archivedIds = archivedIds,
+            authoritative = succeeded && (activeIds.isNotEmpty() || archivedIds.isNotEmpty()),
+        )
+    }
+
+    private fun findThreadIdForAddress(context: Context, address: String): String? {
+        val tail = SmsOutboxStore.normalizeTail(address)
+        if (tail.isEmpty() || !hasPermission(context, Manifest.permission.READ_SMS)) return null
+        return runCatching {
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                arrayOf(Telephony.Sms.THREAD_ID, Telephony.Sms.ADDRESS),
+                null,
+                null,
+                "${Telephony.Sms.DATE} DESC",
+            )?.use { cursor ->
+                var inspected = 0
+                while (cursor.moveToNext() && inspected < 200) {
+                    inspected++
+                    val tid = cursor.getString(0).orEmpty()
+                    val addr = cursor.getString(1).orEmpty()
+                    if (tid.isNotEmpty() && SmsOutboxStore.normalizeTail(addr) == tail) {
+                        return@use tid
+                    }
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
+    private fun mergeOutboxIntoThreads(
+        context: Context,
+        threads: LinkedHashMap<String, SmsThread>,
+        canReadContacts: Boolean,
+        contactCache: HashMap<String, ContactLookup>,
+    ) {
+        val outboxEntries = SmsOutboxStore.latestAll(context)
+        if (outboxEntries.isEmpty()) return
+
+        val handledTails = HashSet<String>()
+        for (entry in outboxEntries) {
+            if (!handledTails.add(entry.normalizedTail)) continue
+            val matchedKey = threads.entries.firstOrNull { (k, t) ->
+                k == entry.threadId || SmsOutboxStore.normalizeTail(t.address) == entry.normalizedTail
+            }?.key
+
+            if (matchedKey != null) {
+                val existing = threads[matchedKey] ?: continue
+                if (entry.timestampMs > existing.timestampMs) {
+                    threads[matchedKey] = existing.copy(
+                        snippet = entry.body,
+                        timestampMs = entry.timestampMs,
+                        incoming = false,
+                    )
+                }
+            } else {
+                val contact = if (canReadContacts && entry.address.isNotEmpty()) {
+                    contactCache.getOrPut(entry.address) {
+                        lookupContact(context, entry.address, includeAvatar = true)
+                    }
+                } else {
+                    ContactLookup("", null)
+                }
+                threads[entry.threadId] = SmsThread(
+                    threadId = entry.threadId,
+                    address = entry.address,
+                    contactName = contact.name.ifEmpty { entry.address.ifEmpty { "Unknown" } },
+                    snippet = entry.body,
+                    timestampMs = entry.timestampMs,
+                    unread = false,
+                    unreadCount = 0,
+                    incoming = false,
+                    avatarPng = contact.avatarPng,
+                )
             }
         }
     }
@@ -420,7 +689,7 @@ object PhoneDataReader {
             context.contentResolver.query(
                 Telephony.Sms.CONTENT_URI,
                 projection,
-                "${Telephony.Sms.THREAD_ID} = ?",
+                "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.TYPE} != ${Telephony.Sms.MESSAGE_TYPE_DRAFT}",
                 arrayOf(threadId),
                 "${Telephony.Sms.DATE} DESC",
             )?.use { cursor ->

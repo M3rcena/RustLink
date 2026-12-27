@@ -15,7 +15,7 @@ class BtReconnectReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED) return
         val state = RustLinkState.uiState.value
-        if (state.userDisconnected || state.status is ConnectionStatus.Connected) return
+        if (state.userDisconnected || state.status !is ConnectionStatus.Disconnected) return
 
         @Suppress("DEPRECATION")
         val dev = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return

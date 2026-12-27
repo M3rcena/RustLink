@@ -144,12 +144,45 @@ impl BluezManager {
     }
 
     /// Connects all standard Bluetooth profiles for `address` (HFP, A2DP, AVRCP, Battery, etc.).
+    ///
+    /// Gracefully tolerates BlueZ `AlreadyConnected` and transient
+    /// `InProgress` (`br-connection-busy`) races when the phone initiates an ACL
+    /// connection at the same time as the desktop.
     pub async fn connect_device(&self, address: &BtAddress) -> Result<(), BtError> {
         let path = self.resolve_device_path(address).await?;
         let proxy =
             zbus::Proxy::new(&self.connection, BLUEZ_SERVICE, path.as_str(), DEVICE_IFACE).await?;
-        let _: () = proxy.call("Connect", &()).await?;
-        Ok(())
+        match proxy.call::<_, _, ()>("Connect", &()).await {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                let msg = err.to_string();
+                if msg.contains("AlreadyConnected") {
+                    return Ok(());
+                }
+                if msg.contains("InProgress") || msg.contains("br-connection-busy") {
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                    if self.get_device(address).await?.is_some_and(|d| d.connected) {
+                        return Ok(());
+                    }
+                    return match proxy.call::<_, _, ()>("Connect", &()).await {
+                        Ok(()) => Ok(()),
+                        Err(retry_err)
+                            if retry_err.to_string().contains("AlreadyConnected")
+                                || self
+                                    .get_device(address)
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                    .is_some_and(|d| d.connected) =>
+                        {
+                            Ok(())
+                        }
+                        Err(retry_err) => Err(BtError::Dbus(retry_err)),
+                    };
+                }
+                Err(BtError::Dbus(err))
+            }
+        }
     }
 
     /// Disconnects `address` from BlueZ.

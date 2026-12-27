@@ -408,42 +408,82 @@ class RustLinkNotificationService : NotificationListenerService() {
 
         fun markSmsNotificationRead(address: String, contactName: String) {
             val svc = instance ?: return
-            val digits = address.filter { it.isDigit() }
-            val tail = if (digits.length >= 7) digits.takeLast(7) else digits
-            val nameLower = contactName.trim().lowercase()
-            val defaultSmsPkg = runCatching { Telephony.Sms.getDefaultSmsPackage(svc) }.getOrNull()
-
+            val matched = findActiveSmsNotification(svc, address, contactName) ?: return
             mainHandler.post {
                 runCatching {
-                    val active = svc.activeNotifications.orEmpty()
-                    for (sbn in active) {
-                        val pkg = sbn.packageName
-                        val isSmsApp = pkg == defaultSmsPkg ||
-                            pkg.contains("messaging", ignoreCase = true) ||
-                            pkg.contains("mms", ignoreCase = true) ||
-                            pkg.contains("sms", ignoreCase = true)
-                        if (!isSmsApp) continue
-
-                        val extras = sbn.notification.extras
-                        val title = (extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
-                            ?: extras.getCharSequence(Notification.EXTRA_TITLE))
-                            ?.toString().orEmpty()
-                        val titleDigits = title.filter { it.isDigit() }
-                        val matchesName = nameLower.isNotEmpty() && title.lowercase().contains(nameLower)
-                        val matchesPhone = tail.isNotEmpty() && titleDigits.endsWith(tail)
-                        if (!matchesName && !matchesPhone) continue
-
-                        val action = findMarkReadAction(sbn.notification)
-                        if (action != null) {
-                            action.actionIntent.send()
-                        } else if (sbn.isClearable) {
-                            svc.cancelNotification(sbn.key)
-                        }
+                    val action = findMarkReadAction(matched.notification)
+                    if (action != null) {
+                        action.actionIntent.send()
+                    } else if (matched.isClearable) {
+                        svc.cancelNotification(matched.key)
                     }
                 }.onFailure { err ->
                     Log.w(TAG, "markSmsNotificationRead failed: ${err.message}")
                 }
             }
+        }
+
+        /**
+         * Attempts a headless native reply through the phone's Default SMS App
+         * (e.g. Google Messages) if an active notification with `RemoteInput`
+         * exists for this conversation. This keeps replies inside Google Messages'
+         * own database (`bugle_db`) and supports RCS without waking the screen.
+         */
+        fun replySmsNotificationIfAvailable(
+            address: String,
+            contactName: String,
+            text: String,
+        ): Boolean {
+            val svc = instance ?: return false
+            val replyText = text.trim()
+            if (replyText.isEmpty()) return false
+            val matched = findActiveSmsNotification(svc, address, contactName) ?: return false
+            val action = findReplyAction(matched.notification) ?: return false
+            val remoteInputs = action.remoteInputs ?: return false
+
+            return runCatching {
+                val fillIn = Intent()
+                val bundle = Bundle()
+                for (ri in remoteInputs) {
+                    bundle.putCharSequence(ri.resultKey, replyText)
+                }
+                RemoteInput.addResultsToIntent(remoteInputs, fillIn, bundle)
+                action.actionIntent.send(svc, 0, fillIn)
+                true
+            }.onFailure { err ->
+                Log.w(TAG, "replySmsNotificationIfAvailable failed: ${err.message}")
+            }.getOrDefault(false)
+        }
+
+        private fun findActiveSmsNotification(
+            svc: RustLinkNotificationService,
+            address: String,
+            contactName: String,
+        ): StatusBarNotification? {
+            val digits = address.filter { it.isDigit() }
+            val tail = if (digits.length >= 7) digits.takeLast(7) else digits
+            val nameLower = contactName.trim().lowercase()
+            val defaultSmsPkg = runCatching { Telephony.Sms.getDefaultSmsPackage(svc) }.getOrNull()
+
+            return runCatching {
+                svc.activeNotifications.orEmpty().firstOrNull { sbn ->
+                    val pkg = sbn.packageName
+                    val isSmsApp = pkg == defaultSmsPkg ||
+                        pkg.contains("messaging", ignoreCase = true) ||
+                        pkg.contains("mms", ignoreCase = true) ||
+                        pkg.contains("sms", ignoreCase = true)
+                    if (!isSmsApp) return@firstOrNull false
+
+                    val extras = sbn.notification.extras
+                    val title = (extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
+                        ?: extras.getCharSequence(Notification.EXTRA_TITLE))
+                        ?.toString().orEmpty()
+                    val titleDigits = title.filter { it.isDigit() }
+                    val matchesName = nameLower.isNotEmpty() && title.lowercase().contains(nameLower)
+                    val matchesPhone = tail.isNotEmpty() && titleDigits.endsWith(tail)
+                    matchesName || matchesPhone
+                }
+            }.getOrNull()
         }
 
         private fun findReplyAction(n: Notification): Notification.Action? =
