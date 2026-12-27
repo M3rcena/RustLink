@@ -4,6 +4,7 @@ import android.app.KeyguardManager
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
@@ -31,18 +32,25 @@ class RustLinkNotificationService : NotificationListenerService() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        RustLinkState.update { it.copy(notificationListenerBound = true) }
     }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
         instance = this
-        RustLinkState.update { it.copy(notificationAccessGranted = true) }
+        RustLinkState.update {
+            it.copy(
+                notificationAccessGranted = true,
+                notificationListenerBound = true,
+            )
+        }
         RustLinkState.notificationCallbacks?.onListenerReady()
     }
 
     override fun onListenerDisconnected() {
         if (instance === this) {
             instance = null
+            RustLinkState.update { it.copy(notificationListenerBound = false) }
         }
         super.onListenerDisconnected()
     }
@@ -259,6 +267,11 @@ class RustLinkNotificationService : NotificationListenerService() {
         @Volatile
         private var instance: RustLinkNotificationService? = null
 
+        @Volatile
+        private var lastRebindAttemptMs: Long = 0L
+
+        fun isBound(): Boolean = instance != null
+
         fun isPermissionGranted(context: Context): Boolean {
             val flat = Settings.Secure.getString(
                 context.contentResolver,
@@ -266,6 +279,38 @@ class RustLinkNotificationService : NotificationListenerService() {
             ) ?: return false
             val component = ComponentName(context, RustLinkNotificationService::class.java).flattenToString()
             return flat.split(':').any { it.equals(component, ignoreCase = true) }
+        }
+
+        /**
+         * Forces Android's NotificationManagerService to rebind the listener.
+         *
+         * `requestRebind` alone only wakes snoozed listeners; toggling the
+         * component via PackageManager forces `system_server` to immediately
+         * rebind after APK reinstalls or after enabling MIUI Background Autostart.
+         */
+        fun ensureBound(context: Context) {
+            if (instance != null) return
+            if (!isPermissionGranted(context)) return
+            val now = System.currentTimeMillis()
+            if (now - lastRebindAttemptMs < 5_000L) return
+            lastRebindAttemptMs = now
+
+            val component = ComponentName(context, RustLinkNotificationService::class.java)
+            runCatching {
+                val pm = context.packageManager
+                pm.setComponentEnabledSetting(
+                    component,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+                pm.setComponentEnabledSetting(
+                    component,
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+            }.onFailure { err -> Log.w(TAG, "component toggle rebind failed: ${err.message}") }
+            runCatching { requestRebind(component) }
+                .onFailure { err -> Log.w(TAG, "requestRebind failed: ${err.message}") }
         }
 
         fun snapshotActive(): List<PhoneNotification> {

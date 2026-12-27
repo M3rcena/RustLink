@@ -59,6 +59,7 @@ fun HomeScreen(
     onSwitchPc: () -> Unit,
     onRefreshHost: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
+    onOpenAutostartSettings: () -> Unit,
 ) {
     if (state.savedPc == null) {
         LinkingScreen(
@@ -75,6 +76,7 @@ fun HomeScreen(
             onSwitchPc = onSwitchPc,
             onRefreshHost = onRefreshHost,
             onOpenNotificationSettings = onOpenNotificationSettings,
+            onOpenAutostartSettings = onOpenAutostartSettings,
         )
     }
 }
@@ -317,6 +319,7 @@ private fun LinkedDashboardScreen(
     onSwitchPc: () -> Unit,
     onRefreshHost: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
+    onOpenAutostartSettings: () -> Unit,
 ) {
     val pc = state.savedPc ?: return
     val status = state.status
@@ -459,12 +462,15 @@ private fun LinkedDashboardScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = if (state.notificationAccessGranted) {
-                            "Active — mirroring to Linux"
-                        } else {
-                            "Grant access to mirror notifications"
+                        text = when {
+                            state.notificationAccessGranted && state.notificationListenerBound ->
+                                "Active — mirroring to Linux"
+                            state.notificationAccessGranted ->
+                                "Enable Background Autostart so Android binds listener"
+                            else ->
+                                "Grant access to mirror notifications"
                         },
-                        color = if (state.notificationAccessGranted) {
+                        color = if (state.notificationAccessGranted && state.notificationListenerBound) {
                             RustLinkColors.Success
                         } else {
                             RustLinkColors.Warning
@@ -482,6 +488,17 @@ private fun LinkedDashboardScreen(
                         ),
                     ) {
                         Text("Enable", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else if (!state.notificationListenerBound) {
+                    Button(
+                        onClick = onOpenAutostartSettings,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RustLinkColors.Accent,
+                            contentColor = Color.White,
+                        ),
+                    ) {
+                        Text("Autostart", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

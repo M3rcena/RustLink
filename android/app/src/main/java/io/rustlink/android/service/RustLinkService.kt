@@ -152,6 +152,7 @@ class RustLinkService : Service() {
             }
         }
         mediaController = mc
+        RustLinkNotificationService.ensureBound(applicationContext)
         mc.start()
 
         RustLinkState.notificationCallbacks = object : RustLinkState.NotificationBridge {
@@ -369,6 +370,7 @@ class RustLinkService : Service() {
         runCatching {
             session.sendTelemetryReport(phoneTelemetry)
             session.requestHostTelemetry()
+            RustLinkNotificationService.ensureBound(applicationContext)
             val activeNotifs = RustLinkNotificationService.snapshotActive()
             if (activeNotifs.isNotEmpty()) {
                 session.sendNotificationSync(activeNotifs)

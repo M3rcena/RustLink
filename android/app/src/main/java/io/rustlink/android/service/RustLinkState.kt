@@ -28,6 +28,7 @@ data class AppUiState(
     val hostTelemetry: DeviceTelemetry? = null,
     val phoneTelemetry: DeviceTelemetry = DeviceTelemetry(),
     val notificationAccessGranted: Boolean = false,
+    val notificationListenerBound: Boolean = false,
 )
 
 /**

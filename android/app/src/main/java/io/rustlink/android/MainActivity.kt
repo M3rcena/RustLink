@@ -3,8 +3,10 @@ package io.rustlink.android
 import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -95,6 +97,9 @@ class MainActivity : ComponentActivity() {
                         onOpenNotificationSettings = {
                             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                         },
+                        onOpenAutostartSettings = {
+                            openAutostartOrAppDetails()
+                        },
                     )
                 }
             }
@@ -109,12 +114,16 @@ class MainActivity : ComponentActivity() {
     private fun refreshLocalState(triggerAutoConnect: Boolean = true) {
         val saved = SavedPcStore.load(this)
         val notifGranted = RustLinkNotificationService.isPermissionGranted(this)
+        if (notifGranted) {
+            RustLinkNotificationService.ensureBound(this)
+        }
         val bonded = loadBondedBluetoothDevices()
         RustLinkState.update {
             it.copy(
                 savedPc = it.savedPc ?: saved,
                 bondedDevices = bonded,
                 notificationAccessGranted = notifGranted,
+                notificationListenerBound = RustLinkNotificationService.isBound(),
             )
         }
 
@@ -184,6 +193,23 @@ class MainActivity : ComponentActivity() {
                 }
                 .sortedBy { it.name.lowercase() }
         }.getOrDefault(emptyList())
+    }
+
+    private fun openAutostartOrAppDetails() {
+        val miuiAutostart = Intent().apply {
+            component = ComponentName(
+                "com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity",
+            )
+        }
+        val opened = runCatching { startActivity(miuiAutostart); true }.getOrDefault(false)
+        if (!opened) {
+            val details = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null),
+            )
+            runCatching { startActivity(details) }
+        }
     }
 
     private fun requestInitialPermissions() {
