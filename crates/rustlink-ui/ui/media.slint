@@ -7,22 +7,24 @@ import {
 } from "./theme.slint";
 import { CircleIconButton, SvgIcon, ThemeSwatchBar } from "./components.slint";
 
-/// Interactive scrubber bar with instant local drag preview and single-shot
-/// seek commit on pointer release.
-component InteractiveProgressBar {
-    in property <float> progress: 0.0;
-    in property <bool> active: false;
+/// Reusable horizontal scrubber/slider with instant local drag preview and
+/// single-shot commit on pointer release (used for both seek and phone volume).
+component ScrubSlider {
+    in property <float> ratio: 0.0;
+    in property <bool> active: true;
     in property <bool> interactive: false;
-    callback seek_ratio(float);
+    in property <bool> muted: false;
+    in property <bool> always_show_thumb: false;
+    callback committed(float);
 
-    private property <bool> is_scrubbing: false;
-    private property <float> scrub_ratio: 0.0;
-    private property <float> display_ratio: root.is_scrubbing
-        ? root.scrub_ratio
-        : Math.max(0.0, Math.min(1.0, root.progress));
+    private property <bool> is_dragging: false;
+    private property <float> drag_ratio: 0.0;
+    private property <float> display_ratio: root.is_dragging
+        ? root.drag_ratio
+        : Math.max(0.0, Math.min(1.0, root.ratio));
 
-    height: 16px;
-    min-width: 80px;
+    height: 18px;
+    min-width: 64px;
 
     touch := TouchArea {
         enabled: root.interactive;
@@ -33,90 +35,13 @@ component InteractiveProgressBar {
                 return;
             }
             if ev.kind == PointerEventKind.down {
-                root.is_scrubbing = true;
-                root.scrub_ratio = Math.max(0.0, Math.min(1.0, self.mouse-x / self.width));
-            } else if ev.kind == PointerEventKind.up {
-                if root.is_scrubbing {
-                    root.scrub_ratio = Math.max(0.0, Math.min(1.0, self.mouse-x / self.width));
-                    root.is_scrubbing = false;
-                    root.seek_ratio(root.scrub_ratio);
-                }
-            } else if ev.kind == PointerEventKind.cancel {
-                root.is_scrubbing = false;
-            }
-        }
-
-        moved => {
-            if root.is_scrubbing && self.pressed && self.width > 0px {
-                root.scrub_ratio = Math.max(0.0, Math.min(1.0, self.mouse-x / self.width));
-            }
-        }
-    }
-
-    Rectangle {
-        x: 0px;
-        y: (parent.height - self.height) / 2;
-        width: parent.width;
-        height: (touch.has-hover || root.is_scrubbing) && root.interactive ? 6px : 4px;
-        border-radius: self.height / 2;
-        background: Theme.bg_input;
-        clip: true;
-
-        if root.active: Rectangle {
-            x: 0px;
-            y: 0px;
-            width: parent.width * root.display_ratio;
-            height: 100%;
-            border-radius: parent.border-radius;
-            background: Theme.accent;
-        }
-    }
-
-    if root.active && root.interactive && (touch.has-hover || root.is_scrubbing): Rectangle {
-        width: root.is_scrubbing ? 13px : 11px;
-        height: self.width;
-        border-radius: self.width / 2;
-        x: Math.max(0px, Math.min(parent.width - self.width, parent.width * root.display_ratio - self.width / 2));
-        y: (parent.height - self.height) / 2;
-        background: #ffffff;
-        border-width: 2px;
-        border-color: Theme.accent;
-    }
-}
-
-/// Sleek inline volume slider mapped to Android `AudioManager.STREAM_MUSIC`.
-component InlineVolumeSlider {
-    in property <int> level: 0;
-    in property <int> max_level: 15;
-    in property <bool> muted: false;
-    in property <bool> enabled: false;
-    callback set_level(int);
-
-    private property <bool> is_dragging: false;
-    private property <float> drag_ratio: 0.0;
-    private property <float> live_ratio: root.max_level > 0 && !root.muted
-        ? Math.max(0.0, Math.min(1.0, root.level / root.max_level))
-        : 0.0;
-    private property <float> display_ratio: root.is_dragging ? root.drag_ratio : root.live_ratio;
-
-    height: 18px;
-
-    touch := TouchArea {
-        enabled: root.enabled && root.max_level > 0;
-        mouse-cursor: (root.enabled && root.max_level > 0) ? pointer : default;
-
-        pointer-event(ev) => {
-            if !root.enabled || root.max_level <= 0 || self.width <= 0px {
-                return;
-            }
-            if ev.kind == PointerEventKind.down {
                 root.is_dragging = true;
                 root.drag_ratio = Math.max(0.0, Math.min(1.0, self.mouse-x / self.width));
             } else if ev.kind == PointerEventKind.up {
                 if root.is_dragging {
                     root.drag_ratio = Math.max(0.0, Math.min(1.0, self.mouse-x / self.width));
                     root.is_dragging = false;
-                    root.set_level(Math.round(root.drag_ratio * root.max_level));
+                    root.committed(root.drag_ratio);
                 }
             } else if ev.kind == PointerEventKind.cancel {
                 root.is_dragging = false;
@@ -134,12 +59,12 @@ component InlineVolumeSlider {
         x: 0px;
         y: (parent.height - self.height) / 2;
         width: parent.width;
-        height: (touch.has-hover || root.is_dragging) && root.enabled ? 6px : 4px;
+        height: (touch.has-hover || root.is_dragging) && root.interactive ? 6px : 4px;
         border-radius: self.height / 2;
         background: Theme.bg_input;
         clip: true;
 
-        Rectangle {
+        if root.active: Rectangle {
             x: 0px;
             y: 0px;
             width: parent.width * root.display_ratio;
@@ -149,7 +74,7 @@ component InlineVolumeSlider {
         }
     }
 
-    if root.enabled && root.max_level > 0: Rectangle {
+    if root.active && root.interactive && (root.always_show_thumb || touch.has-hover || root.is_dragging): Rectangle {
         width: root.is_dragging ? 13px : (touch.has-hover ? 11px : 9px);
         height: self.width;
         border-radius: self.width / 2;
@@ -158,6 +83,39 @@ component InlineVolumeSlider {
         background: #ffffff;
         border-width: 2px;
         border-color: root.muted ? Theme.text_muted : Theme.accent;
+    }
+}
+
+/// Compact transport nudge button (-10s / +10s).
+component SeekNudgeButton {
+    in property <string> label: "";
+    in property <bool> enabled: false;
+    callback clicked();
+
+    height: 28px;
+
+    Rectangle {
+        border-radius: 8px;
+        background: t.has-hover && root.enabled ? Theme.bg_card_hover : transparent;
+
+        t := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => { root.clicked(); }
+        }
+
+        HorizontalLayout {
+            padding-left: 7px;
+            padding-right: 7px;
+            alignment: center;
+            Text {
+                text: root.label;
+                color: root.enabled ? Theme.text_secondary : Theme.text_muted;
+                font-size: 11px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
     }
 }
 
@@ -213,7 +171,6 @@ export component MediaView {
     callback media_custom_action(string);
     callback media_skip_to_queue_item(string);
     callback toggle_lyrics();
-    callback refresh_phone();
     callback select_theme_preset(int);
     callback toggle_theme();
 
@@ -1002,33 +959,10 @@ export component MediaView {
 
                         VerticalLayout {
                             alignment: center;
-                            Rectangle {
-                                height: 28px;
-                                border-radius: 8px;
-                                background: rw_t.has-hover && root.phone_connected && root.has_media && root.can_seek
-                                    ? Theme.bg_card_hover
-                                    : transparent;
-
-                                rw_t := TouchArea {
-                                    enabled: root.phone_connected && root.has_media && root.can_seek;
-                                    mouse-cursor: (root.phone_connected && root.has_media && root.can_seek) ? pointer : default;
-                                    clicked => { root.media_seek_by_ms(-10000); }
-                                }
-
-                                HorizontalLayout {
-                                    padding-left: 7px;
-                                    padding-right: 7px;
-                                    alignment: center;
-                                    Text {
-                                        text: "-10s";
-                                        color: (root.phone_connected && root.has_media && root.can_seek)
-                                            ? Theme.text_secondary
-                                            : Theme.text_muted;
-                                        font-size: 11px;
-                                        font-weight: 700;
-                                        vertical-alignment: center;
-                                    }
-                                }
+                            SeekNudgeButton {
+                                label: "-10s";
+                                enabled: root.phone_connected && root.has_media && root.can_seek;
+                                clicked => { root.media_seek_by_ms(-10000); }
                             }
                         }
 
@@ -1072,33 +1006,10 @@ export component MediaView {
 
                         VerticalLayout {
                             alignment: center;
-                            Rectangle {
-                                height: 28px;
-                                border-radius: 8px;
-                                background: ff_t.has-hover && root.phone_connected && root.has_media && root.can_seek
-                                    ? Theme.bg_card_hover
-                                    : transparent;
-
-                                ff_t := TouchArea {
-                                    enabled: root.phone_connected && root.has_media && root.can_seek;
-                                    mouse-cursor: (root.phone_connected && root.has_media && root.can_seek) ? pointer : default;
-                                    clicked => { root.media_seek_by_ms(10000); }
-                                }
-
-                                HorizontalLayout {
-                                    padding-left: 7px;
-                                    padding-right: 7px;
-                                    alignment: center;
-                                    Text {
-                                        text: "+10s";
-                                        color: (root.phone_connected && root.has_media && root.can_seek)
-                                            ? Theme.text_secondary
-                                            : Theme.text_muted;
-                                        font-size: 11px;
-                                        font-weight: 700;
-                                        vertical-alignment: center;
-                                    }
-                                }
+                            SeekNudgeButton {
+                                label: "+10s";
+                                enabled: root.phone_connected && root.has_media && root.can_seek;
+                                clicked => { root.media_seek_by_ms(10000); }
                             }
                         }
                     }
@@ -1121,13 +1032,13 @@ export component MediaView {
                         VerticalLayout {
                             horizontal-stretch: 1;
                             alignment: center;
-                            InteractiveProgressBar {
+                            ScrubSlider {
                                 active: root.has_media && (root.media_status == "playing" || root.media_status == "paused");
                                 interactive: root.phone_connected && root.has_media && root.can_seek && root.media_duration_text != "";
-                                progress: root.media_duration_text != ""
+                                ratio: root.media_duration_text != ""
                                     ? root.media_progress
                                     : (root.media_status == "playing" ? 0.58 : 0.25);
-                                seek_ratio(r) => { root.media_seek_ratio(r); }
+                                committed(r) => { root.media_seek_ratio(r); }
                             }
                         }
 
@@ -1244,12 +1155,15 @@ export component MediaView {
                     VerticalLayout {
                         alignment: center;
                         width: 96px;
-                        InlineVolumeSlider {
-                            level: root.volume_level;
-                            max_level: root.volume_max;
+                        ScrubSlider {
+                            active: true;
+                            interactive: root.phone_connected && root.has_volume && root.volume_max > 0;
                             muted: root.volume_muted;
-                            enabled: root.phone_connected && root.has_volume;
-                            set_level(lvl) => { root.media_set_volume(lvl); }
+                            always_show_thumb: true;
+                            ratio: root.volume_max > 0 && !root.volume_muted
+                                ? root.volume_level / root.volume_max
+                                : 0.0;
+                            committed(r) => { root.media_set_volume(Math.round(r * root.volume_max)); }
                         }
                     }
 

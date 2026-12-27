@@ -143,16 +143,16 @@ pub(crate) fn get_cached_slint_image(cache_key: &str) -> Option<Image> {
     UI_IMAGE_CACHE.with(|cell| cell.borrow().get(cache_key).cloned())
 }
 
-/// Caches a decoded `slint::Image` from raw JPEG/PNG bytes under `cache_key`.
-/// Must be called on the Slint UI thread.
-pub(crate) fn cache_slint_image_bytes(cache_key: &str, raw_bytes: &[u8]) -> Option<Image> {
+fn get_or_insert_slint_image(
+    cache_key: &str,
+    decode: impl FnOnce() -> Option<DecodedRgbaIcon>,
+) -> Option<Image> {
     UI_IMAGE_CACHE.with(|cell| {
         let mut map = cell.borrow_mut();
         if let Some(img) = map.get(cache_key) {
             return Some(img.clone());
         }
-        let decoded = decode_image_bytes(raw_bytes)?;
-        let img = decoded.to_slint_image();
+        let img = decode()?.to_slint_image();
         if map.len() >= MAX_CACHED_ICONS {
             map.clear();
         }
@@ -161,20 +161,14 @@ pub(crate) fn cache_slint_image_bytes(cache_key: &str, raw_bytes: &[u8]) -> Opti
     })
 }
 
+/// Caches a decoded `slint::Image` from raw JPEG/PNG bytes under `cache_key`.
+/// Must be called on the Slint UI thread.
+pub(crate) fn cache_slint_image_bytes(cache_key: &str, raw_bytes: &[u8]) -> Option<Image> {
+    get_or_insert_slint_image(cache_key, || decode_image_bytes(raw_bytes))
+}
+
 /// Returns a cached `slint::Image` for `cache_key`, decoding `base64_img` on miss.
 /// Must be called on the Slint UI thread.
 pub(crate) fn cached_slint_image(cache_key: &str, base64_img: &str) -> Option<Image> {
-    UI_IMAGE_CACHE.with(|cell| {
-        let mut map = cell.borrow_mut();
-        if let Some(img) = map.get(cache_key) {
-            return Some(img.clone());
-        }
-        let decoded = decode_png_base64(base64_img)?;
-        let img = decoded.to_slint_image();
-        if map.len() >= MAX_CACHED_ICONS {
-            map.clear();
-        }
-        map.insert(cache_key.to_owned(), img.clone());
-        Some(img)
-    })
+    get_or_insert_slint_image(cache_key, || decode_png_base64(base64_img))
 }

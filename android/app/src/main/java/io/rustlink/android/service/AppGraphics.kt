@@ -8,7 +8,7 @@ import android.util.Base64
 import java.io.ByteArrayOutputStream
 
 /**
- * Shared app-metadata and PNG icon/artwork encoding helpers used by both
+ * Shared app-metadata and PNG/JPEG icon & artwork encoding helpers used by
  * [RustLinkNotificationService] and [PhoneMediaController].
  */
 object AppGraphics {
@@ -45,28 +45,8 @@ object AppGraphics {
         val canvas = Canvas(bmp)
         drawable.setBounds(0, 0, sizePx, sizePx)
         drawable.draw(canvas)
-        val encoded = bitmapToPngBase64(bmp, maxRawBytes)
+        val encoded = bitmapToBase64(bmp, Bitmap.CompressFormat.PNG, 100, maxRawBytes)
         bmp.recycle()
-        encoded
-    }.getOrNull()
-
-    fun encodeSquareBitmapToPngBase64(
-        source: Bitmap,
-        sizePx: Int,
-        maxRawBytes: Int,
-    ): String? = runCatching {
-        val side = minOf(source.width, source.height).coerceAtLeast(1)
-        val xOff = (source.width - side) / 2
-        val yOff = (source.height - side) / 2
-        val cropped = Bitmap.createBitmap(source, xOff, yOff, side, side)
-        val scaled = Bitmap.createScaledBitmap(cropped, sizePx, sizePx, true)
-        if (cropped !== source && cropped !== scaled) {
-            cropped.recycle()
-        }
-        val encoded = bitmapToPngBase64(scaled, maxRawBytes)
-        if (scaled !== source) {
-            scaled.recycle()
-        }
         encoded
     }.getOrNull()
 
@@ -89,19 +69,21 @@ object AppGraphics {
         if (cropped !== source && cropped !== scaled) {
             cropped.recycle()
         }
-        val baos = ByteArrayOutputStream(8192)
-        scaled.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(50, 95), baos)
+        val encoded = bitmapToBase64(scaled, Bitmap.CompressFormat.JPEG, quality.coerceIn(50, 95), maxRawBytes)
         if (scaled !== source) {
             scaled.recycle()
         }
-        val bytes = baos.toByteArray()
-        if (bytes.size > maxRawBytes) return@runCatching null
-        Base64.encodeToString(bytes, Base64.NO_WRAP)
+        encoded
     }.getOrNull()
 
-    private fun bitmapToPngBase64(bmp: Bitmap, maxRawBytes: Int): String? {
-        val baos = ByteArrayOutputStream(4096)
-        bmp.compress(Bitmap.CompressFormat.PNG, 100, baos)
+    private fun bitmapToBase64(
+        bmp: Bitmap,
+        format: Bitmap.CompressFormat,
+        quality: Int,
+        maxRawBytes: Int,
+    ): String? {
+        val baos = ByteArrayOutputStream(8192)
+        bmp.compress(format, quality, baos)
         val bytes = baos.toByteArray()
         if (bytes.size > maxRawBytes) return null
         return Base64.encodeToString(bytes, Base64.NO_WRAP)

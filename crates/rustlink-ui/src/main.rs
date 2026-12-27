@@ -164,32 +164,44 @@ impl UiContext {
         });
 
         if fetch_needed {
-            let title = pm.title.clone();
-            let artist = pm.artist.clone();
-            let album = pm.album.clone();
-            let duration_ms = pm.duration_ms;
-            let expected_key = new_key.clone();
-            let weak = self.main_weak.clone();
-            let lyrics_arc = Arc::clone(&self.lyrics_state);
-            let clock_arc = Arc::clone(&self.media_clock);
-            self.rt.spawn(async move {
-                let fetched = fetch_lyrics(&title, &artist, &album, duration_ms).await;
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(w) = weak.upgrade()
-                        && let Ok(mut st) = lyrics_arc.lock()
-                        && st.track_key == expected_key
-                    {
-                        st.result = Some(fetched);
-                        let pos = clock_arc.lock().map_or(0, |c| c.current_position_ms());
-                        apply_lyrics_to_window(&w, &mut st, pos, true);
-                    }
-                });
-            });
+            self.spawn_lyrics_fetch(
+                new_key.clone(),
+                pm.title.clone(),
+                pm.artist.clone(),
+                pm.album.clone(),
+                pm.duration_ms,
+            );
         }
 
         if active && !pm.artist.trim().is_empty() {
             self.spawn_hd_artwork_fetch(pm.title.clone(), pm.artist.clone(), new_key);
         }
+    }
+
+    fn spawn_lyrics_fetch(
+        &self,
+        expected_key: String,
+        title: String,
+        artist: String,
+        album: String,
+        duration_ms: u64,
+    ) {
+        let weak = self.main_weak.clone();
+        let lyrics_arc = Arc::clone(&self.lyrics_state);
+        let clock_arc = Arc::clone(&self.media_clock);
+        self.rt.spawn(async move {
+            let fetched = fetch_lyrics(&title, &artist, &album, duration_ms).await;
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak.upgrade()
+                    && let Ok(mut st) = lyrics_arc.lock()
+                    && st.track_key == expected_key
+                {
+                    st.result = Some(fetched);
+                    let pos = clock_arc.lock().map_or(0, |c| c.current_position_ms());
+                    apply_lyrics_to_window(&w, &mut st, pos, true);
+                }
+            });
+        });
     }
 
     fn spawn_hd_artwork_fetch(&self, title: String, artist: String, expected_key: String) {
@@ -773,31 +785,43 @@ fn wire_rich_media_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
     wire_media_lyrics_callbacks(win, ctx);
 }
 
+fn optimistic_seek_ui(ctx: &UiContext, weak: &Weak<MainWindow>, position_ms: u64) -> Option<u64> {
+    let mut anchor = ctx.media_clock.lock().ok()?;
+    let clamped = if anchor.duration_ms > 0 {
+        position_ms.min(anchor.duration_ms)
+    } else {
+        position_ms
+    };
+    anchor.base_position_ms = clamped;
+    anchor.anchored_at = Instant::now();
+    if let Some(w) = weak.upgrade() {
+        if anchor.duration_ms > 0 {
+            w.set_linked_media_progress(progress_ratio(clamped, anchor.duration_ms));
+            w.set_linked_media_position_text(format_media_clock(clamped).into());
+        }
+        if let Ok(mut lyr) = ctx.lyrics_state.lock() {
+            apply_lyrics_to_window(&w, &mut lyr, clamped, false);
+        }
+    }
+    Some(clamped)
+}
+
 fn wire_media_seek_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
     let c = Arc::clone(ctx);
     let weak = win.as_weak();
     win.on_linked_media_seek_ratio(move |ratio| {
-        let clamped = f64::from(ratio.clamp(0.0, 1.0));
-        let target_ms = c.media_clock.lock().ok().and_then(|mut anchor| {
-            if anchor.duration_ms == 0 {
-                return None;
-            }
-            #[allow(
-                clippy::cast_precision_loss,
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss
-            )]
-            let pos = ((anchor.duration_ms as f64) * clamped).round() as u64;
-            let pos = pos.min(anchor.duration_ms);
-            anchor.base_position_ms = pos;
-            anchor.anchored_at = Instant::now();
-            if let Some(w) = weak.upgrade() {
-                w.set_linked_media_progress(progress_ratio(pos, anchor.duration_ms));
-                w.set_linked_media_position_text(format_media_clock(pos).into());
-            }
-            Some(pos)
-        });
-        if let Some(position_ms) = target_ms {
+        let clamped_ratio = f64::from(ratio.clamp(0.0, 1.0));
+        let duration_ms = c.media_clock.lock().map_or(0, |a| a.duration_ms);
+        if duration_ms == 0 {
+            return;
+        }
+        #[allow(
+            clippy::cast_precision_loss,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss
+        )]
+        let pos = ((duration_ms as f64) * clamped_ratio).round() as u64;
+        if let Some(position_ms) = optimistic_seek_ui(&c, &weak, pos) {
             c.dispatch_ipc_fire_and_forget(IpcRequest::MediaControl {
                 action: MediaControlAction::SeekTo { position_ms },
             });
@@ -808,29 +832,20 @@ fn wire_media_seek_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
     let weak = win.as_weak();
     win.on_linked_media_seek_by_ms(move |delta| {
         let delta_ms = i64::from(delta);
-        if let Ok(mut anchor) = c.media_clock.lock()
-            && anchor.duration_ms > 0
+        if let Ok((current, duration)) = c
+            .media_clock
+            .lock()
+            .map(|a| (a.current_position_ms(), a.duration_ms))
+            && duration > 0
         {
-            let elapsed_ms = if anchor.playing {
-                let raw = u64::try_from(anchor.anchored_at.elapsed().as_millis()).unwrap_or(0);
-                raw.saturating_mul(u64::from(anchor.speed_x100)) / 100
-            } else {
-                0
-            };
-            let current = anchor.base_position_ms.saturating_add(elapsed_ms);
             let next = if delta_ms >= 0 {
                 current
                     .saturating_add(delta_ms.unsigned_abs())
-                    .min(anchor.duration_ms)
+                    .min(duration)
             } else {
                 current.saturating_sub(delta_ms.unsigned_abs())
             };
-            anchor.base_position_ms = next;
-            anchor.anchored_at = Instant::now();
-            if let Some(w) = weak.upgrade() {
-                w.set_linked_media_progress(progress_ratio(next, anchor.duration_ms));
-                w.set_linked_media_position_text(format_media_clock(next).into());
-            }
+            let _ = optimistic_seek_ui(&c, &weak, next);
         }
         c.dispatch_ipc_fire_and_forget(IpcRequest::MediaControl {
             action: MediaControlAction::SeekBy { delta_ms },
@@ -895,24 +910,7 @@ fn wire_media_lyrics_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
     let weak = win.as_weak();
     win.on_linked_media_seek_to_ms(move |ms| {
         let position_ms = u64::try_from(ms.max(0)).unwrap_or(0);
-        if let Ok(mut anchor) = c.media_clock.lock() {
-            let clamped = if anchor.duration_ms > 0 {
-                position_ms.min(anchor.duration_ms)
-            } else {
-                position_ms
-            };
-            anchor.base_position_ms = clamped;
-            anchor.anchored_at = Instant::now();
-            if let Some(w) = weak.upgrade() {
-                if anchor.duration_ms > 0 {
-                    w.set_linked_media_progress(progress_ratio(clamped, anchor.duration_ms));
-                    w.set_linked_media_position_text(format_media_clock(clamped).into());
-                }
-                if let Ok(mut lyr) = c.lyrics_state.lock() {
-                    apply_lyrics_to_window(&w, &mut lyr, clamped, false);
-                }
-            }
-        }
+        let _ = optimistic_seek_ui(&c, &weak, position_ms);
         c.dispatch_ipc_fire_and_forget(IpcRequest::MediaControl {
             action: MediaControlAction::SeekTo { position_ms },
         });
@@ -933,36 +931,19 @@ fn wire_media_lyrics_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
                 let pos = c.media_clock.lock().map_or(0, |a| a.current_position_ms());
                 apply_lyrics_to_window(&w, &mut st, pos, true);
             }
-            if need_fetch {
-                Some((
+            need_fetch.then(|| {
+                (
                     st.track_key.clone(),
                     st.title.clone(),
                     st.artist.clone(),
                     st.album.clone(),
                     st.duration_ms,
-                ))
-            } else {
-                None
-            }
+                )
+            })
         };
 
         if let Some((expected_key, title, artist, album, duration_ms)) = refetch {
-            let weak_inner = c.main_weak.clone();
-            let lyrics_arc = Arc::clone(&c.lyrics_state);
-            let clock_arc = Arc::clone(&c.media_clock);
-            c.rt.spawn(async move {
-                let fetched = fetch_lyrics(&title, &artist, &album, duration_ms).await;
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(w) = weak_inner.upgrade()
-                        && let Ok(mut st) = lyrics_arc.lock()
-                        && st.track_key == expected_key
-                    {
-                        st.result = Some(fetched);
-                        let pos = clock_arc.lock().map_or(0, |a| a.current_position_ms());
-                        apply_lyrics_to_window(&w, &mut st, pos, true);
-                    }
-                });
-            });
+            c.spawn_lyrics_fetch(expected_key, title, artist, album, duration_ms);
         }
     });
 }

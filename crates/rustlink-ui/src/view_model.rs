@@ -126,7 +126,6 @@ pub(crate) fn apply_lyrics_to_window(
                         text: l.text.as_str().into(),
                         time_ms: 0,
                         has_time: false,
-                        state: 1,
                     })
                     .collect();
                 win.set_linked_media_lyrics(ModelRc::new(VecModel::from(rows)));
@@ -146,7 +145,6 @@ pub(crate) fn apply_lyrics_to_window(
                             text: l.text.as_str().into(),
                             time_ms,
                             has_time: l.time_ms.is_some(),
-                            state: 1,
                         }
                     })
                     .collect();

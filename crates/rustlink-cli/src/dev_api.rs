@@ -288,67 +288,62 @@ async fn dispatch_route(req: &HttpRequest, socket_path: &Path) -> HttpResponse {
 }
 
 async fn dispatch_post(path: &str, body: &[u8], socket_path: &Path) -> HttpResponse {
+    match build_post_ipc_request(path, body) {
+        Ok(req) => proxy_ipc(socket_path, &req).await,
+        Err(resp) => resp,
+    }
+}
+
+fn build_post_ipc_request(path: &str, body: &[u8]) -> Result<IpcRequest, HttpResponse> {
     let json_body: Value = if body.is_empty() {
         json!({})
     } else {
-        match serde_json::from_slice(body) {
-            Ok(v) => v,
-            Err(err) => return HttpResponse::error(400, format!("invalid JSON body: {err}")),
-        }
+        serde_json::from_slice(body)
+            .map_err(|err| HttpResponse::error(400, format!("invalid JSON body: {err}")))?
     };
 
-    let ipc_req = match path {
+    match path {
         "/api/bt/scan" => {
             let enabled = json_body
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
-            IpcRequest::BtScan { enabled }
+            Ok(IpcRequest::BtScan { enabled })
         }
-        "/api/bt/connect" => match parse_mac_field(&json_body) {
-            Ok(address) => IpcRequest::BtConnect { address },
-            Err(resp) => return resp,
-        },
-        "/api/bt/disconnect" => match parse_mac_field(&json_body) {
-            Ok(address) => IpcRequest::BtDisconnect { address },
-            Err(resp) => return resp,
-        },
-        "/api/bt/pair" => match parse_mac_field(&json_body) {
-            Ok(address) => IpcRequest::BtPair { address },
-            Err(resp) => return resp,
-        },
-        "/api/bt/link" => match parse_mac_field(&json_body) {
-            Ok(address) => IpcRequest::BtLinkPhone { address },
-            Err(resp) => return resp,
-        },
-        "/api/bt/unlink" => IpcRequest::BtUnlinkPhone,
-        "/api/media/control" => match serde_json::from_value::<MediaControlAction>(json_body) {
-            Ok(action) => IpcRequest::MediaControl { action },
-            Err(err) => {
-                return HttpResponse::error(400, format!("invalid MediaControlAction JSON: {err}"));
-            }
-        },
+        "/api/bt/connect" => Ok(IpcRequest::BtConnect {
+            address: parse_mac_field(&json_body)?,
+        }),
+        "/api/bt/disconnect" => Ok(IpcRequest::BtDisconnect {
+            address: parse_mac_field(&json_body)?,
+        }),
+        "/api/bt/pair" => Ok(IpcRequest::BtPair {
+            address: parse_mac_field(&json_body)?,
+        }),
+        "/api/bt/link" => Ok(IpcRequest::BtLinkPhone {
+            address: parse_mac_field(&json_body)?,
+        }),
+        "/api/bt/unlink" => Ok(IpcRequest::BtUnlinkPhone),
+        "/api/media/control" => serde_json::from_value::<MediaControlAction>(json_body)
+            .map(|action| IpcRequest::MediaControl { action })
+            .map_err(|err| {
+                HttpResponse::error(400, format!("invalid MediaControlAction JSON: {err}"))
+            }),
         "/api/notifications/dismiss" => {
-            let Some(id) = json_body
+            let id = json_body
                 .get("id")
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
-            else {
-                return HttpResponse::error(400, "missing non-empty \"id\" field");
-            };
-            IpcRequest::DismissNotification { id: id.to_owned() }
+                .ok_or_else(|| HttpResponse::error(400, "missing non-empty \"id\" field"))?;
+            Ok(IpcRequest::DismissNotification { id: id.to_owned() })
         }
-        "/api/notifications/clear" => IpcRequest::ClearNotifications,
-        "/api/ipc" => match serde_json::from_value::<IpcRequest>(json_body) {
-            Ok(req) => req,
-            Err(err) => {
-                return HttpResponse::error(400, format!("invalid raw IpcRequest JSON: {err}"));
-            }
-        },
-        _ => return HttpResponse::error(404, format!("unknown POST route: {path}")),
-    };
-
-    proxy_ipc(socket_path, &ipc_req).await
+        "/api/notifications/clear" => Ok(IpcRequest::ClearNotifications),
+        "/api/ipc" => serde_json::from_value::<IpcRequest>(json_body)
+            .map_err(|err| HttpResponse::error(400, format!("invalid raw IpcRequest JSON: {err}"))),
+        _ => Err(HttpResponse::error(
+            404,
+            format!("unknown POST route: {path}"),
+        )),
+    }
 }
 
 fn parse_mac_field(body: &Value) -> Result<BtAddress, HttpResponse> {
@@ -360,18 +355,22 @@ fn parse_mac_field(body: &Value) -> Result<BtAddress, HttpResponse> {
         .map_err(|err| HttpResponse::error(400, format!("invalid Bluetooth MAC: {err}")))
 }
 
+async fn connect_daemon(socket_path: &Path) -> Result<IpcClient, HttpResponse> {
+    IpcClient::connect(socket_path).await.map_err(|err| {
+        HttpResponse::error(
+            502,
+            format!(
+                "cannot reach rustlinkd at {}: {err} (is rustlink-ui or rustlinkd running?)",
+                socket_path.display()
+            ),
+        )
+    })
+}
+
 async fn proxy_ipc(socket_path: &Path, req: &IpcRequest) -> HttpResponse {
-    let mut client = match IpcClient::connect(socket_path).await {
+    let mut client = match connect_daemon(socket_path).await {
         Ok(c) => c,
-        Err(err) => {
-            return HttpResponse::error(
-                502,
-                format!(
-                    "cannot reach rustlinkd at {}: {err} (is rustlink-ui or rustlinkd running?)",
-                    socket_path.display()
-                ),
-            );
-        }
+        Err(resp) => return resp,
     };
 
     match client.request(req).await {
@@ -387,14 +386,9 @@ async fn proxy_ipc(socket_path: &Path, req: &IpcRequest) -> HttpResponse {
 }
 
 async fn handle_media_artwork(socket_path: &Path) -> HttpResponse {
-    let mut client = match IpcClient::connect(socket_path).await {
+    let mut client = match connect_daemon(socket_path).await {
         Ok(c) => c,
-        Err(err) => {
-            return HttpResponse::error(
-                502,
-                format!("cannot reach rustlinkd at {}: {err}", socket_path.display()),
-            );
-        }
+        Err(resp) => return resp,
     };
 
     let media = match client.request(&IpcRequest::GetPeerMedia).await {
@@ -430,17 +424,9 @@ async fn handle_media_artwork(socket_path: &Path) -> HttpResponse {
 }
 
 async fn handle_snapshot(socket_path: &Path) -> HttpResponse {
-    let mut client = match IpcClient::connect(socket_path).await {
+    let mut client = match connect_daemon(socket_path).await {
         Ok(c) => c,
-        Err(err) => {
-            return HttpResponse::error(
-                502,
-                format!(
-                    "cannot reach rustlinkd at {}: {err} (is rustlink-ui or rustlinkd running?)",
-                    socket_path.display()
-                ),
-            );
-        }
+        Err(resp) => return resp,
     };
 
     let status = unwrap_ipc_data(client.request(&IpcRequest::Status).await);
