@@ -791,6 +791,7 @@ fn apply_snapshot_direct(
         win,
         snap.linked_phone.as_ref(),
         snap.peer_telemetry.as_ref(),
+        st.connected_peers > 0,
     );
     apply_notifications(win, &snap.notifications, icon_cache);
     apply_calls(win, &snap.calls);
@@ -931,6 +932,7 @@ fn apply_linked_phone(
     win: &MainWindow,
     linked: Option<&LinkedPhoneInfo>,
     peer_telemetry: Option<&PeerTelemetryInfo>,
+    companion_connected: bool,
 ) {
     let Some(info) = linked else {
         win.set_is_phone_linked(false);
@@ -950,10 +952,16 @@ fn apply_linked_phone(
 
     if let Some(live) = &info.live {
         win.set_linked_phone_name(live.name.as_str().into());
-        win.set_linked_phone_connected(live.connected);
+        win.set_linked_phone_connected(live.connected || companion_connected);
         win.set_linked_phone_paired(live.paired);
         win.set_linked_phone_trusted(live.trusted);
-        let pct = exact_pct.or(live.battery_percent);
+        // Avoid flashing a stale/coarse BlueZ HFP battery value while the
+        // companion app's exact telemetry packet is arriving.
+        let pct = if companion_connected {
+            exact_pct
+        } else {
+            exact_pct.or(live.battery_percent)
+        };
         win.set_linked_has_battery(pct.is_some());
         win.set_linked_battery_percent(i32::from(pct.unwrap_or(0)));
         win.set_linked_battery_exact(exact_pct.is_some());

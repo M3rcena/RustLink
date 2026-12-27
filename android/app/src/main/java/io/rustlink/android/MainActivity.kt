@@ -41,7 +41,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         requestInitialPermissions()
-        refreshLocalState()
+        RustLinkState.update { it.copy(userDisconnected = false) }
+        refreshLocalState(triggerAutoConnect = true)
 
         setContent {
             RustLinkTheme {
@@ -54,6 +55,7 @@ class MainActivity : ComponentActivity() {
                     scanningQr -> QrScannerScreen(
                         onQrScanned = { qr ->
                             scanningQr = false
+                            RustLinkState.update { it.copy(userDisconnected = false) }
                             RustLinkService.connectFromQr(this, qr)
                         },
                         onCancel = { scanningQr = false },
@@ -62,15 +64,20 @@ class MainActivity : ComponentActivity() {
                         state = uiState,
                         onScanQr = { scanningQr = true },
                         onLinkBluetoothDevice = { dev ->
+                            RustLinkState.update { it.copy(userDisconnected = false) }
                             RustLinkService.connectDirectBluetooth(this, dev.address, dev.name)
                         },
-                        onRefreshBondedDevices = { refreshLocalState() },
+                        onRefreshBondedDevices = { refreshLocalState(triggerAutoConnect = false) },
                         onReconnect = {
                             uiState.savedPc?.let { pc ->
+                                RustLinkState.update { it.copy(userDisconnected = false) }
                                 RustLinkService.reconnectSaved(this, pc)
                             }
                         },
-                        onDisconnect = { RustLinkService.disconnect(this) },
+                        onDisconnect = {
+                            RustLinkState.update { it.copy(userDisconnected = true) }
+                            RustLinkService.disconnect(this)
+                        },
                         onSwitchPc = {
                             RustLinkService.disconnect(this)
                             SavedPcStore.clear(this)
@@ -78,10 +85,11 @@ class MainActivity : ComponentActivity() {
                                 it.copy(
                                     savedPc = null,
                                     status = ConnectionStatus.Disconnected,
+                                    userDisconnected = false,
                                     hostTelemetry = null,
                                 )
                             }
-                            refreshLocalState()
+                            refreshLocalState(triggerAutoConnect = false)
                         },
                         onRefreshHost = { RustLinkService.refreshHost(this) },
                         onOpenNotificationSettings = {
@@ -95,10 +103,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        refreshLocalState()
+        refreshLocalState(triggerAutoConnect = true)
     }
 
-    private fun refreshLocalState() {
+    private fun refreshLocalState(triggerAutoConnect: Boolean = true) {
         val saved = SavedPcStore.load(this)
         val notifGranted = RustLinkNotificationService.isPermissionGranted(this)
         val bonded = loadBondedBluetoothDevices()
@@ -109,6 +117,32 @@ class MainActivity : ComponentActivity() {
                 notificationAccessGranted = notifGranted,
             )
         }
+
+        if (triggerAutoConnect) {
+            maybeAutoConnectSavedPc()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun maybeAutoConnectSavedPc() {
+        val current = RustLinkState.uiState.value
+        val pc = current.savedPc ?: return
+        if (current.userDisconnected) return
+        if (current.status !is ConnectionStatus.Disconnected) return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.BLUETOOTH_CONNECT,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+
+        val adapter = getSystemService(BluetoothManager::class.java)?.adapter ?: return
+        if (!adapter.isEnabled) return
+
+        RustLinkState.update { it.copy(status = ConnectionStatus.Connecting(pc.hostName)) }
+        RustLinkService.reconnectSaved(this, pc)
     }
 
     @SuppressLint("MissingPermission")

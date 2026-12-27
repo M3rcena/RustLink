@@ -24,6 +24,7 @@ data class AppUiState(
     val savedPc: SavedPc? = null,
     val bondedDevices: List<BondedBtDevice> = emptyList(),
     val status: ConnectionStatus = ConnectionStatus.Disconnected,
+    val userDisconnected: Boolean = false,
     val hostTelemetry: DeviceTelemetry? = null,
     val phoneTelemetry: DeviceTelemetry = DeviceTelemetry(),
     val notificationAccessGranted: Boolean = false,

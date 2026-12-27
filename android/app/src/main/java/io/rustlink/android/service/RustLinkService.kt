@@ -419,18 +419,28 @@ class RustLinkService : Service() {
     }
 
     private fun readPhoneTelemetry(intent: Intent?): DeviceTelemetry {
+        // Prefer BatteryManager's live kernel fuel-gauge readout over the sticky
+        // ACTION_BATTERY_CHANGED intent, which can be stale right after app wake.
+        val bm = getSystemService(BatteryManager::class.java)
+        val liveCapacity = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            ?.takeIf { it in 0..100 }
+
         val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
-        val pct = if (level >= 0 && scale > 0) ((level * 100) / scale).coerceIn(0, 100) else null
+        val stickyPct = if (level >= 0 && scale > 0) ((level * 100) / scale).coerceIn(0, 100) else null
+        val pct = liveCapacity ?: stickyPct
+
         val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+        val stickyCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
             status == BatteryManager.BATTERY_STATUS_FULL
+        val charging = (bm?.isCharging == true) || stickyCharging
+
         val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
         val powerSource = when (plugged) {
             BatteryManager.BATTERY_PLUGGED_AC -> "ac"
             BatteryManager.BATTERY_PLUGGED_USB -> "usb"
             BatteryManager.BATTERY_PLUGGED_WIRELESS -> "wireless"
-            else -> "battery"
+            else -> if (charging) "usb" else "battery"
         }
 
         return DeviceTelemetry(
