@@ -8,6 +8,7 @@ data class SavedPc(
     val serviceUuid: String,
     val hostDeviceId: String,
     val pinnedFingerprintHex: String,
+    val wasBonded: Boolean = true,
 )
 
 /**
@@ -21,6 +22,7 @@ object SavedPcStore {
     private const val KEY_UUID = "service_uuid"
     private const val KEY_ID = "host_device_id"
     private const val KEY_FP = "pinned_fingerprint_hex"
+    private const val KEY_BONDED = "was_bonded"
 
     fun load(context: Context): SavedPc? {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -31,6 +33,7 @@ object SavedPcStore {
             serviceUuid = prefs.getString(KEY_UUID, RUSTLINK_BT_SERVICE_UUID) ?: RUSTLINK_BT_SERVICE_UUID,
             hostDeviceId = prefs.getString(KEY_ID, "") ?: "",
             pinnedFingerprintHex = prefs.getString(KEY_FP, "") ?: "",
+            wasBonded = prefs.getBoolean(KEY_BONDED, true),
         )
     }
 
@@ -41,6 +44,7 @@ object SavedPcStore {
             .putString(KEY_UUID, pc.serviceUuid)
             .putString(KEY_ID, pc.hostDeviceId)
             .putString(KEY_FP, pc.pinnedFingerprintHex)
+            .putBoolean(KEY_BONDED, pc.wasBonded)
             .apply()
     }
 

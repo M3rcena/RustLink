@@ -3,7 +3,7 @@ use std::sync::{Arc, RwLock};
 
 use rustlink_protocol::{
     CallLogEntry, Capability, DeviceId, DeviceTelemetry, MAX_ACTIVE_NOTIFICATIONS,
-    MAX_CALL_LOG_ENTRIES, MAX_SMS_THREADS, PacketPayload, PhoneNotification, SmsThread,
+    MAX_CALL_LOG_ENTRIES, MAX_SMS_THREADS, MediaState, PacketPayload, PhoneNotification, SmsThread,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -508,6 +508,91 @@ impl Feature for MessagesFeature {
                         "sync",
                         json!({ "count": count }),
                     );
+                    Ok(FeatureOutcome::Handled)
+                }
+                other => Err(FeatureError::UnsupportedAction {
+                    capability: self.capability().to_string(),
+                    action: other.to_owned(),
+                }),
+            }
+        })
+    }
+}
+
+/// Thread-safe store of the latest system-wide media playback state reported by peers.
+#[derive(Debug, Default, Clone)]
+pub struct MediaStore {
+    inner: Arc<RwLock<HashMap<DeviceId, MediaState>>>,
+}
+
+impl MediaStore {
+    pub fn update(&self, peer: DeviceId, state: MediaState) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.insert(peer, state);
+        }
+    }
+
+    pub fn remove(&self, peer: &DeviceId) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.remove(peer);
+        }
+    }
+
+    pub fn latest(&self) -> Option<MediaState> {
+        self.inner
+            .read()
+            .ok()
+            .and_then(|g| g.values().max_by_key(|m| m.timestamp_ms).cloned())
+    }
+}
+
+/// Built-in `rustlink.media` plugin receiving live system-wide media state from
+/// companion phones (phone speaker, headphones, or Bluetooth playback).
+#[derive(Debug, Clone)]
+pub struct MediaFeature {
+    store: MediaStore,
+}
+
+impl MediaFeature {
+    pub const fn new(store: MediaStore) -> Self {
+        Self { store }
+    }
+}
+
+impl Feature for MediaFeature {
+    fn capability(&self) -> Capability {
+        Capability::media()
+    }
+
+    fn name(&self) -> &'static str {
+        "Media"
+    }
+
+    fn description(&self) -> &'static str {
+        "System-wide phone media playback metadata and transport controls"
+    }
+
+    fn handle_packet<'a>(
+        &'a self,
+        ctx: &'a FeatureContext,
+        peer: DeviceId,
+        action: &'a str,
+        body: &'a Value,
+    ) -> FeatureFuture<'a> {
+        Box::pin(async move {
+            match action {
+                "report" => {
+                    let parsed: MediaState =
+                        serde_json::from_value(body.clone()).map_err(|err| {
+                            FeatureError::InvalidPayload {
+                                capability: self.capability().to_string(),
+                                reason: err.to_string(),
+                            }
+                        })?;
+                    let clean = parsed.sanitized();
+                    self.store.update(peer, clean.clone());
+                    let ev = serde_json::to_value(&clean).unwrap_or_else(|_| json!({}));
+                    ctx.emit_feature_event(peer, self.capability(), "report", ev);
                     Ok(FeatureOutcome::Handled)
                 }
                 other => Err(FeatureError::UnsupportedAction {

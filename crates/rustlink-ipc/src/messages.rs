@@ -4,7 +4,7 @@ use rustlink_bluetooth::{BtAdapterInfo, BtAddress, BtDeviceInfo, BtMediaCommand}
 use rustlink_core::{DeviceRecord, FeatureMetadata, LinkEvent, PeerNotification};
 use rustlink_crypto::CertFingerprint;
 use rustlink_protocol::{
-    CallLogEntry, Capability, DeviceId, DeviceTelemetry, DeviceType, SmsThread,
+    CallLogEntry, Capability, DeviceId, DeviceTelemetry, DeviceType, MediaState, SmsThread,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -132,6 +132,13 @@ pub enum IpcRequest {
     ListCalls,
     /// Lists recent SMS conversation threads synced from connected companion phones.
     ListMessages,
+    /// Returns the latest system-wide media playback state reported by a companion phone.
+    GetPeerMedia,
+    /// Sends a playback command (play/pause/next/previous) to the active companion phone
+    /// with automatic fallback to BlueZ AVRCP.
+    MediaCommand {
+        command: BtMediaCommand,
+    },
 }
 
 /// Reply or pushed event sent from `rustlinkd` over the IPC socket.
@@ -169,6 +176,7 @@ pub enum IpcResponse {
     Notifications(Vec<PeerNotification>),
     Calls(Vec<CallLogEntry>),
     Messages(Vec<SmsThread>),
+    PeerMedia(Option<MediaState>),
     Error {
         code: String,
         message: String,

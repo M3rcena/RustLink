@@ -18,7 +18,7 @@ pub use feature::{
 };
 pub use host_telemetry::collect_host_telemetry;
 pub use live_state::{
-    CallLogStore, CallsFeature, MessagesFeature, NotificationStore, NotificationsFeature,
-    PeerNotification, SmsStore, TelemetryFeature, TelemetryStore,
+    CallLogStore, CallsFeature, MediaFeature, MediaStore, MessagesFeature, NotificationStore,
+    NotificationsFeature, PeerNotification, SmsStore, TelemetryFeature, TelemetryStore,
 };
 pub use paths::{AppPaths, PathsError};

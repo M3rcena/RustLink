@@ -4267,6 +4267,7 @@ dependencies = [
  "slint",
  "slint-build",
  "tokio",
+ "tracing",
  "tracing-subscriber",
  "zbus",
 ]

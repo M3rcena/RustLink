@@ -1,10 +1,13 @@
 package io.rustlink.android.service
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -57,6 +60,8 @@ class RustLinkService : Service() {
     @Volatile
     private var activeSession: RustLinkSession? = null
 
+    private var mediaController: PhoneMediaController? = null
+
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val telemetry = readPhoneTelemetry(intent)
@@ -104,6 +109,23 @@ class RustLinkService : Service() {
         }
     }
 
+    // If the user unpairs the PC in Android Bluetooth settings while linked,
+    // notify Linux (if connected) and unlink cleanly back to the linking screen.
+    private val btBondReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != BluetoothDevice.ACTION_BOND_STATE_CHANGED) return
+            val bondState = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR)
+            if (bondState != BluetoothDevice.BOND_NONE) return
+
+            @Suppress("DEPRECATION")
+            val dev = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
+            val saved = RustLinkState.uiState.value.savedPc ?: SavedPcStore.load(applicationContext) ?: return
+            if (!dev.address.equals(saved.btAddress, ignoreCase = true)) return
+
+            unpairAndStop("Bluetooth pairing removed on phone")
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
@@ -115,12 +137,22 @@ class RustLinkService : Service() {
                 addAction(Intent.ACTION_SCREEN_OFF)
             },
         )
+        registerReceiver(btBondReceiver, IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED))
         runCatching {
             contentResolver.registerContentObserver(CallLog.Calls.CONTENT_URI, true, callLogObserver)
         }
         runCatching {
             contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, smsObserver)
         }
+
+        val mc = PhoneMediaController(applicationContext) { mediaState ->
+            val session = activeSession ?: return@PhoneMediaController
+            scope.launch {
+                runCatching { session.sendMediaReport(mediaState) }
+            }
+        }
+        mediaController = mc
+        mc.start()
 
         RustLinkState.notificationCallbacks = object : RustLinkState.NotificationBridge {
             override fun onNotificationPosted(notification: PhoneNotification) {
@@ -131,6 +163,20 @@ class RustLinkService : Service() {
             override fun onNotificationRemoved(id: String) {
                 val session = activeSession ?: return
                 scope.launch { runCatching { session.sendNotificationRemoved(id) } }
+            }
+
+            override fun onListenerReady() {
+                mediaController?.start()
+                val session = activeSession ?: return
+                scope.launch {
+                    runCatching {
+                        val activeNotifs = RustLinkNotificationService.snapshotActive()
+                        if (activeNotifs.isNotEmpty()) {
+                            session.sendNotificationSync(activeNotifs)
+                        }
+                        mediaController?.snapshot()?.let { session.sendMediaReport(it) }
+                    }
+                }
             }
 
             override fun collectActiveNotifications(): List<PhoneNotification> =
@@ -148,15 +194,24 @@ class RustLinkService : Service() {
                 val fp = intent.getStringExtra(EXTRA_FINGERPRINT).orEmpty()
                 val requestPair = intent.getBooleanExtra(EXTRA_REQUEST_PAIR, false)
 
+                val wasBonded = if (requestPair) {
+                    true
+                } else {
+                    SavedPcStore.load(applicationContext)?.wasBonded ?: true
+                }
                 startForegroundCompat("Connecting to $name...")
                 connectToPc(
-                    pc = SavedPc(bt, name, uuid, id, fp),
+                    pc = SavedPc(bt, name, uuid, id, fp, wasBonded),
                     requestPair = requestPair,
                 )
             }
 
             ACTION_DISCONNECT -> {
                 disconnectAndStop()
+            }
+
+            ACTION_UNPAIR -> {
+                unpairAndStop("Unpaired by user on phone")
             }
 
             ACTION_REFRESH_HOST -> {
@@ -169,6 +224,7 @@ class RustLinkService : Service() {
                             session.sendNotificationSync(RustLinkNotificationService.snapshotActive())
                             session.sendCallsSync(PhoneDataReader.readRecentCalls(applicationContext))
                             session.sendMessagesSync(PhoneDataReader.readSmsThreads(applicationContext))
+                            mediaController?.snapshot()?.let { session.sendMediaReport(it) }
                         }
                     }
                 }
@@ -179,8 +235,11 @@ class RustLinkService : Service() {
 
     override fun onDestroy() {
         RustLinkState.notificationCallbacks = null
+        mediaController?.stop()
+        mediaController = null
         runCatching { unregisterReceiver(batteryReceiver) }
         runCatching { unregisterReceiver(screenLockReceiver) }
+        runCatching { unregisterReceiver(btBondReceiver) }
         runCatching { contentResolver.unregisterContentObserver(callLogObserver) }
         runCatching { contentResolver.unregisterContentObserver(smsObserver) }
         activeSession?.close()
@@ -214,6 +273,23 @@ class RustLinkService : Service() {
                 return@launch
             }
 
+            // If this saved PC was bonded in OS Bluetooth and the user unpaired it
+            // from Android Bluetooth settings, auto-unlink instead of failing connect.
+            if (!requestPair && pc.wasBonded && !isAddressBonded(adapter, pc.btAddress)) {
+                SavedPcStore.clear(applicationContext)
+                RustLinkState.update {
+                    it.copy(
+                        savedPc = null,
+                        status = ConnectionStatus.Disconnected,
+                        userDisconnected = false,
+                        hostTelemetry = null,
+                    )
+                }
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return@launch
+            }
+
             try {
                 val identity = DeviceIdentityStore.loadOrCreate(applicationContext)
                 val conn = BtTlsClient.connect(
@@ -231,6 +307,7 @@ class RustLinkService : Service() {
                     hostName = remoteInfo.name.ifBlank { pc.hostName },
                     hostDeviceId = remoteInfo.id.ifBlank { pc.hostDeviceId },
                     pinnedFingerprintHex = session.peerFingerprintHex,
+                    wasBonded = isAddressBonded(adapter, pc.btAddress),
                 )
 
                 if (requestPair) {
@@ -304,6 +381,8 @@ class RustLinkService : Service() {
             if (smsThreads.isNotEmpty()) {
                 session.sendMessagesSync(smsThreads)
             }
+            mediaController?.start()
+            mediaController?.snapshot()?.let { session.sendMediaReport(it) }
         }
     }
 
@@ -410,6 +489,24 @@ class RustLinkService : Service() {
                     }
                 }
             }
+
+            Capabilities.MEDIA -> when (action) {
+                "request" -> {
+                    mediaController?.start()
+                    runCatching {
+                        mediaController?.snapshot()?.let { session.sendMediaReport(it) }
+                    }
+                }
+
+                "control" -> {
+                    val cmd = runCatching {
+                        body.jsonObject["command"]?.jsonPrimitive?.content
+                    }.getOrNull()
+                    if (!cmd.isNullOrBlank()) {
+                        mediaController?.handleControl(cmd)
+                    }
+                }
+            }
         }
     }
 
@@ -451,6 +548,32 @@ class RustLinkService : Service() {
             deviceModel = Build.MODEL,
             timestampMs = System.currentTimeMillis(),
         )
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun isAddressBonded(adapter: BluetoothAdapter, btAddress: String): Boolean = runCatching {
+        adapter.bondedDevices.orEmpty().any { it.address.equals(btAddress, ignoreCase = true) }
+    }.getOrDefault(true)
+
+    private fun unpairAndStop(reason: String) {
+        val currentSession = activeSession
+        sessionJob?.cancel()
+        activeSession = null
+        SavedPcStore.clear(applicationContext)
+        RustLinkState.update {
+            it.copy(
+                savedPc = null,
+                status = ConnectionStatus.Disconnected,
+                userDisconnected = false,
+                hostTelemetry = null,
+            )
+        }
+        scope.launch {
+            runCatching { currentSession?.sendUnpair(reason) }
+            runCatching { currentSession?.close() }
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     private fun disconnectAndStop() {
@@ -519,6 +642,7 @@ class RustLinkService : Service() {
 
         const val ACTION_CONNECT = "io.rustlink.android.action.CONNECT"
         const val ACTION_DISCONNECT = "io.rustlink.android.action.DISCONNECT"
+        const val ACTION_UNPAIR = "io.rustlink.android.action.UNPAIR"
         const val ACTION_REFRESH_HOST = "io.rustlink.android.action.REFRESH_HOST"
 
         private const val EXTRA_BT_ADDRESS = "bt_address"
@@ -570,6 +694,13 @@ class RustLinkService : Service() {
         fun disconnect(context: Context) {
             val intent = Intent(context, RustLinkService::class.java).apply {
                 action = ACTION_DISCONNECT
+            }
+            context.startService(intent)
+        }
+
+        fun unpair(context: Context) {
+            val intent = Intent(context, RustLinkService::class.java).apply {
+                action = ACTION_UNPAIR
             }
             context.startService(intent)
         }

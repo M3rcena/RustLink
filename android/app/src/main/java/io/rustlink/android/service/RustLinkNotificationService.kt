@@ -14,6 +14,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Base64
 import android.util.Log
+import androidx.core.app.NotificationCompat
 import io.rustlink.android.protocol.PhoneNotification
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
@@ -36,6 +37,7 @@ class RustLinkNotificationService : NotificationListenerService() {
         super.onListenerConnected()
         instance = this
         RustLinkState.update { it.copy(notificationAccessGranted = true) }
+        RustLinkState.notificationCallbacks?.onListenerReady()
     }
 
     override fun onListenerDisconnected() {
@@ -66,14 +68,37 @@ class RustLinkNotificationService : NotificationListenerService() {
     ): PhoneNotification? {
         if (sbn.packageName == packageName) return null
         val n = sbn.notification
-        if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return null
+        // Only suppress group summaries when individual child notifications in
+        // the same group are actually present, so single-notification summaries
+        // are never dropped.
+        if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0 && hasGroupChildren(sbn)) {
+            return null
+        }
         if ((n.flags and Notification.FLAG_ONGOING_EVENT) != 0 && !sbn.isClearable) return null
         if (n.category == Notification.CATEGORY_SERVICE && !sbn.isClearable) return null
 
         val extras = n.extras
-        val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val messagingLast = runCatching {
+            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
+                ?.messages
+                ?.lastOrNull()
+        }.getOrNull()
+
+        val rawTitle = (extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
+            ?: extras.getCharSequence(Notification.EXTRA_TITLE)
+            ?: messagingLast?.person?.name)
+            ?.toString()?.trim().orEmpty()
+
+        val inboxLastLine = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.lastOrNull()
+            ?.toString()
+            ?.trim()
+            .orEmpty()
+
         val rawText = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
-            ?: extras.getCharSequence(Notification.EXTRA_TEXT))
+            ?: extras.getCharSequence(Notification.EXTRA_TEXT)
+            ?: messagingLast?.text
+            ?: inboxLastLine.takeIf { it.isNotEmpty() })
             ?.toString()?.trim().orEmpty()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim().orEmpty()
         val ticker = n.tickerText?.toString()?.trim().orEmpty()
@@ -201,6 +226,14 @@ class RustLinkNotificationService : NotificationListenerService() {
         if (rawBytes.size > MAX_ICON_RAW_BYTES) return null
         Base64.encodeToString(rawBytes, Base64.NO_WRAP)
     }.getOrNull()
+
+    private fun hasGroupChildren(sbn: StatusBarNotification): Boolean = runCatching {
+        activeNotifications.orEmpty().any { other ->
+            other.key != sbn.key &&
+                other.groupKey == sbn.groupKey &&
+                (other.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0
+        }
+    }.getOrDefault(false)
 
     private fun isSystemNoisePackage(pkg: String): Boolean =
         pkg == "android" || pkg == "com.android.systemui" || pkg == "com.miui.securitycenter"

@@ -19,6 +19,7 @@ object Capabilities {
     const val NOTIFICATIONS = "rustlink.notifications"
     const val CALLS = "rustlink.calls"
     const val SMS = "rustlink.sms"
+    const val MEDIA = "rustlink.media"
 }
 
 val WireJson = Json {
@@ -50,6 +51,7 @@ data class WireDeviceInfo(
     @SerialName("tcp_port") val tcpPort: Int = 0,
     val capabilities: List<String> = listOf(
         Capabilities.CALLS,
+        Capabilities.MEDIA,
         Capabilities.NOTIFICATIONS,
         Capabilities.PING,
         Capabilities.SMS,
@@ -101,6 +103,18 @@ data class SmsThread(
     @SerialName("timestamp_ms") val timestampMs: Long = 0,
     val unread: Boolean = false,
     val incoming: Boolean = true,
+)
+
+@Serializable
+data class MediaState(
+    val status: String = "idle",
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    @SerialName("app_name") val appName: String = "",
+    @SerialName("position_ms") val positionMs: Long = 0,
+    @SerialName("duration_ms") val durationMs: Long = 0,
+    @SerialName("timestamp_ms") val timestampMs: Long = System.currentTimeMillis(),
 )
 
 @Serializable

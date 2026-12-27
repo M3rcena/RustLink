@@ -32,7 +32,9 @@ use rustlink_bluetooth::{
 };
 use rustlink_core::{AppPaths, DeviceRecord, LinkEvent, PairingState, PeerNotification};
 use rustlink_ipc::{IpcClient, IpcRequest, IpcResponse, LinkedPhoneInfo, PeerTelemetryInfo};
-use rustlink_protocol::{CallDirection, CallLogEntry, DeviceId, PhoneNotification, SmsThread};
+use rustlink_protocol::{
+    CallDirection, CallLogEntry, DeviceId, MediaState, PhoneNotification, SmsThread,
+};
 use rustlinkd::DaemonHandle;
 use slint::{ComponentHandle, Image, ModelRc, VecModel, Weak};
 use tracing_subscriber::EnvFilter;
@@ -575,11 +577,7 @@ fn wire_linked_phone_actions(win: &MainWindow, ctx: &Arc<UiContext>) {
     });
 
     let c = Arc::clone(ctx);
-    let weak = win.as_weak();
     win.on_linked_media_command(move |cmd_str| {
-        let Some(addr) = current_linked_bt_address(&weak) else {
-            return;
-        };
         let command = match cmd_str.as_str() {
             "play" => BtMediaCommand::Play,
             "pause" => BtMediaCommand::Pause,
@@ -587,13 +585,7 @@ fn wire_linked_phone_actions(win: &MainWindow, ctx: &Arc<UiContext>) {
             "previous" => BtMediaCommand::Previous,
             _ => return,
         };
-        c.dispatch_ipc(
-            IpcRequest::BtMedia {
-                address: addr,
-                command,
-            },
-            true,
-        );
+        c.dispatch_ipc(IpcRequest::MediaCommand { command }, true);
     });
     let c = Arc::clone(ctx);
     win.on_dismiss_notification(move |id| {
@@ -791,6 +783,7 @@ fn apply_snapshot_direct(
         win,
         snap.linked_phone.as_ref(),
         snap.peer_telemetry.as_ref(),
+        snap.peer_media.as_ref(),
         st.connected_peers > 0,
     );
     apply_notifications(win, &snap.notifications, icon_cache);
@@ -932,6 +925,7 @@ fn apply_linked_phone(
     win: &MainWindow,
     linked: Option<&LinkedPhoneInfo>,
     peer_telemetry: Option<&PeerTelemetryInfo>,
+    peer_media: Option<&MediaState>,
     companion_connected: bool,
 ) {
     let Some(info) = linked else {
@@ -972,11 +966,11 @@ fn apply_linked_phone(
                 .into(),
         );
 
-        apply_linked_media(win, live.media.as_ref());
+        apply_linked_media(win, peer_media, live.media.as_ref());
         apply_linked_profiles(win, &live.profiles);
     } else {
         win.set_linked_phone_name(info.name.as_str().into());
-        win.set_linked_phone_connected(false);
+        win.set_linked_phone_connected(companion_connected);
         win.set_linked_phone_paired(false);
         win.set_linked_phone_trusted(false);
         win.set_linked_has_battery(exact_pct.is_some());
@@ -984,7 +978,7 @@ fn apply_linked_phone(
         win.set_linked_battery_exact(exact_pct.is_some());
         win.set_linked_battery_charging(exact_charging.unwrap_or(false));
         win.set_linked_rssi_text(String::new().into());
-        apply_linked_media(win, None);
+        apply_linked_media(win, peer_media, None);
         apply_linked_profiles(win, &[]);
     }
 }
@@ -1135,8 +1129,49 @@ fn clean_media_field(v: Option<&str>) -> &str {
     }
 }
 
-fn apply_linked_media(win: &MainWindow, media: Option<&rustlink_bluetooth::BtMediaInfo>) {
-    if let Some(m) = media {
+fn apply_linked_media(
+    win: &MainWindow,
+    peer_media: Option<&MediaState>,
+    bt_media: Option<&rustlink_bluetooth::BtMediaInfo>,
+) {
+    // Prefer companion MediaSession telemetry (captures phone speaker, earbuds,
+    // and Bluetooth audio), falling back to BlueZ AVRCP when companion media is absent.
+    if let Some(pm) = peer_media {
+        if pm.is_active() {
+            let status = pm.status.as_str();
+            let display_title = if pm.title.is_empty() && status == "playing" {
+                if pm.app_name.is_empty() {
+                    "Phone Media"
+                } else {
+                    pm.app_name.as_str()
+                }
+            } else {
+                pm.title.as_str()
+            };
+            let artist = if pm.artist.is_empty() {
+                pm.app_name.as_str()
+            } else {
+                pm.artist.as_str()
+            };
+            win.set_linked_has_media(true);
+            win.set_linked_media_status(status.into());
+            win.set_linked_media_title(display_title.into());
+            win.set_linked_media_artist(artist.into());
+            win.set_linked_media_album(pm.album.as_str().into());
+            return;
+        }
+        // If the companion explicitly reported idle/stopped, clear stale media unless AVRCP is playing.
+        if bt_media.and_then(|b| b.status.as_deref()) != Some("playing") {
+            win.set_linked_has_media(false);
+            win.set_linked_media_status("idle".into());
+            win.set_linked_media_title(String::new().into());
+            win.set_linked_media_artist(String::new().into());
+            win.set_linked_media_album(String::new().into());
+            return;
+        }
+    }
+
+    if let Some(m) = bt_media {
         let status = m.status.as_deref().unwrap_or("stopped");
         let title = clean_media_field(m.title.as_deref());
         let is_active_playback = status == "playing" || status == "paused";

@@ -11,9 +11,9 @@ use rustlink_bluetooth::{
 };
 use rustlink_core::{
     AppPaths, CallLogStore, CallsFeature, ConfigError, DaemonConfig, DeviceRegistry, EventBus,
-    FeatureContext, FeatureOutcome, FeatureRegistry, LinkEvent, MessagesFeature, NotificationStore,
-    NotificationsFeature, PairingState, PathsError, SmsStore, TelemetryFeature, TelemetryStore,
-    collect_host_telemetry,
+    FeatureContext, FeatureOutcome, FeatureRegistry, LinkEvent, MediaFeature, MediaStore,
+    MessagesFeature, NotificationStore, NotificationsFeature, PairingState, PathsError, SmsStore,
+    TelemetryFeature, TelemetryStore, collect_host_telemetry,
 };
 use rustlink_crypto::{
     CertFingerprint, DeviceIdentity, IdentityError, TrustError, TrustStore,
@@ -83,6 +83,12 @@ struct StoredLinkedPhone {
     address: BtAddress,
     name: String,
     linked_at_secs: u64,
+    #[serde(default = "default_true")]
+    was_bt_paired: bool,
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug)]
@@ -144,6 +150,7 @@ struct DaemonState {
     notification_store: NotificationStore,
     call_log_store: CallLogStore,
     sms_store: SmsStore,
+    media_store: MediaStore,
     event_bus: EventBus,
     sessions: RwLock<HashMap<DeviceId, Arc<ActiveSession>>>,
     tcp_addr: SocketAddr,
@@ -370,6 +377,7 @@ impl DaemonState {
             self.notification_store.clear_for_peer(&peer_id);
             self.call_log_store.clear_for_peer(&peer_id);
             self.sms_store.clear_for_peer(&peer_id);
+            self.media_store.remove(&peer_id);
             self.event_bus.publish(LinkEvent::DeviceDisconnected {
                 device_id: peer_id,
                 reason: disconnect_reason,
@@ -405,10 +413,18 @@ impl DaemonState {
                 session.trusted.store(false, Ordering::Release);
                 self.devices
                     .set_pairing_state(&peer_id, PairingState::Unpaired);
+                if let Some(bt_addr) = &session.bt_address
+                    && self
+                        .linked_phone
+                        .get()
+                        .is_some_and(|p| p.address == *bt_addr)
+                {
+                    let _ = self.linked_phone.clear();
+                }
                 self.event_bus
                     .publish(LinkEvent::DeviceUnpaired { device_id: peer_id });
-                tracing::info!(%peer_id, ?reason, "peer revoked pairing");
-                None
+                tracing::info!(%peer_id, ?reason, "peer revoked pairing; unlinked device");
+                Some(reason.unwrap_or_else(|| "peer unpaired".to_owned()))
             }
             PacketPayload::Ping { nonce, message } => {
                 self.on_ping(session, is_trusted, nonce, message).await;
@@ -557,7 +573,23 @@ impl DaemonState {
     ) {
         let peer_id = session.peer_info.id;
         if !is_trusted {
+            let mid_pairing = self.devices.get(&peer_id).is_some_and(|r| {
+                matches!(
+                    r.pairing,
+                    PairingState::PendingIncoming { .. } | PairingState::PendingOutgoing { .. }
+                )
+            });
             tracing::warn!(%peer_id, %capability, "rejected Feature packet from untrusted peer");
+            if !mid_pairing {
+                // Notify peers that think they are still paired (e.g. unpaired on Linux
+                // while offline) so they automatically unlink back to the linking screen.
+                let _ = session
+                    .tx
+                    .send(PacketPayload::Unpair {
+                        reason: Some("device was unpaired on Linux".to_owned()),
+                    })
+                    .await;
+            }
             return;
         }
         let ctx = FeatureContext::new(self.identity.device_id(), self.event_bus.clone());
@@ -645,7 +677,7 @@ impl DaemonState {
             IpcRequest::BtMedia { address, command } => self.ipc_bt_media(&address, command).await,
             IpcRequest::BtGetLinkedPhone => self.ipc_bt_get_linked_phone().await,
             IpcRequest::BtLinkPhone { address } => self.ipc_bt_link_phone(&address).await,
-            IpcRequest::BtUnlinkPhone => self.ipc_bt_unlink_phone(),
+            IpcRequest::BtUnlinkPhone => self.ipc_bt_unlink_phone().await,
             IpcRequest::GetHostTelemetry => IpcResponse::HostTelemetry(collect_host_telemetry()),
             IpcRequest::GetPeerTelemetry => {
                 IpcResponse::PeerTelemetry(self.telemetry_store.latest().map(
@@ -662,6 +694,8 @@ impl DaemonState {
             IpcRequest::ClearNotifications => self.ipc_clear_notifications().await,
             IpcRequest::ListCalls => IpcResponse::Calls(self.call_log_store.list()),
             IpcRequest::ListMessages => IpcResponse::Messages(self.sms_store.list()),
+            IpcRequest::GetPeerMedia => IpcResponse::PeerMedia(self.media_store.latest()),
+            IpcRequest::MediaCommand { command } => self.ipc_media_command(command).await,
         }
     }
 
@@ -823,12 +857,105 @@ impl DaemonState {
         }
     }
 
+    async fn ipc_media_command(&self, command: BtMediaCommand) -> IpcResponse {
+        let cmd_name = match command {
+            BtMediaCommand::Play => "play",
+            BtMediaCommand::Pause => "pause",
+            BtMediaCommand::Next => "next",
+            BtMediaCommand::Previous => "previous",
+        };
+
+        // Prefer companion MediaSession control (works for phone speaker, earbuds,
+        // and Bluetooth playback), falling back to BlueZ AVRCP when no companion is connected.
+        let trusted_session = {
+            let guard = self.sessions.read().await;
+            guard
+                .values()
+                .find(|s| s.trusted.load(Ordering::Acquire))
+                .cloned()
+        };
+        if let Some(session) = trusted_session {
+            let sent = session
+                .tx
+                .send(PacketPayload::Feature {
+                    capability: Capability::media(),
+                    action: "control".to_owned(),
+                    body: serde_json::json!({ "command": cmd_name }),
+                })
+                .await;
+            if sent.is_ok() {
+                return IpcResponse::Ok {
+                    message: format!("sent media command '{cmd_name}' to phone"),
+                };
+            }
+        }
+
+        if let Some(stored) = self.linked_phone.get() {
+            return self.ipc_bt_media(&stored.address, command).await;
+        }
+        error_resp(
+            "not_connected",
+            "no linked phone available for media control",
+        )
+    }
+
+    async fn handle_bt_device_unpaired(&self, address: &BtAddress) {
+        let is_linked = self
+            .linked_phone
+            .get()
+            .is_some_and(|p| p.address == *address);
+        if !is_linked {
+            return;
+        }
+
+        let _ = self.linked_phone.clear();
+
+        let matching_sessions: Vec<(DeviceId, Arc<ActiveSession>)> = {
+            let guard = self.sessions.read().await;
+            guard
+                .iter()
+                .filter(|(_, s)| s.bt_address.as_ref() == Some(address))
+                .map(|(id, s)| (*id, Arc::clone(s)))
+                .collect()
+        };
+
+        for (peer_id, session) in matching_sessions {
+            let _ = self.trust_store.revoke_peer(&peer_id);
+            session.trusted.store(false, Ordering::Release);
+            self.devices
+                .set_pairing_state(&peer_id, PairingState::Unpaired);
+            let _ = session
+                .tx
+                .send(PacketPayload::Unpair {
+                    reason: Some("Bluetooth device was unpaired".to_owned()),
+                })
+                .await;
+            self.event_bus
+                .publish(LinkEvent::DeviceUnpaired { device_id: peer_id });
+        }
+
+        tracing::info!(%address, "unlinked phone because Bluetooth pairing was removed");
+    }
+
     async fn ipc_bt_get_linked_phone(&self) -> IpcResponse {
         let Some(stored) = self.linked_phone.get() else {
             return IpcResponse::BtLinkedPhone(None);
         };
         let live = match &self.bluetooth {
-            Some(bt) => bt.get_device(&stored.address).await.ok().flatten(),
+            Some(bt) => match bt.get_device(&stored.address).await {
+                Ok(dev) => {
+                    // If BlueZ is powered and a previously OS-paired phone was removed
+                    // or unpaired in OS Bluetooth settings, auto-unlink it here too.
+                    let adapter_powered = bt.adapter_info().await.is_ok_and(|a| a.powered);
+                    let bt_unpaired = dev.as_ref().is_none_or(|d| !d.paired);
+                    if adapter_powered && stored.was_bt_paired && bt_unpaired {
+                        self.handle_bt_device_unpaired(&stored.address).await;
+                        return IpcResponse::BtLinkedPhone(None);
+                    }
+                    dev
+                }
+                Err(_) => None,
+            },
             None => None,
         };
         let name = live
@@ -890,6 +1017,7 @@ impl DaemonState {
             address: address.clone(),
             name: display_name.clone(),
             linked_at_secs,
+            was_bt_paired: live.as_ref().is_none_or(|d| d.paired),
         };
         if let Err(err) = self.linked_phone.set(record) {
             return error_resp("storage_error", err);
@@ -903,7 +1031,10 @@ impl DaemonState {
         }))
     }
 
-    fn ipc_bt_unlink_phone(&self) -> IpcResponse {
+    async fn ipc_bt_unlink_phone(&self) -> IpcResponse {
+        if let Some(stored) = self.linked_phone.get() {
+            self.handle_bt_device_unpaired(&stored.address).await;
+        }
         match self.linked_phone.clear() {
             Ok(()) => IpcResponse::Ok {
                 message: "unlinked phone from RustLink".to_owned(),
@@ -1027,10 +1158,20 @@ impl DaemonState {
             let linked_at_secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
+            let was_bt_paired = match &self.bluetooth {
+                Some(bt) => bt
+                    .get_device(bt_addr)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|d| d.paired),
+                None => false,
+            };
             let record = StoredLinkedPhone {
                 address: bt_addr.clone(),
                 name: session.peer_info.name.clone(),
                 linked_at_secs,
+                was_bt_paired,
             };
             if let Err(err) = self.linked_phone.set(record) {
                 tracing::warn!(%err, "failed to persist auto-linked Bluetooth phone");
@@ -1262,12 +1403,14 @@ impl DaemonRuntime {
         let notification_store = NotificationStore::default();
         let call_log_store = CallLogStore::default();
         let sms_store = SmsStore::default();
+        let media_store = MediaStore::default();
         features.register(Arc::new(TelemetryFeature::new(telemetry_store.clone())));
         features.register(Arc::new(NotificationsFeature::new(
             notification_store.clone(),
         )));
         features.register(Arc::new(CallsFeature::new(call_log_store.clone())));
         features.register(Arc::new(MessagesFeature::new(sms_store.clone())));
+        features.register(Arc::new(MediaFeature::new(media_store.clone())));
 
         let bind_addr = SocketAddr::new(config.listen_addr, config.tcp_port);
         let tls_server = TlsServer::bind(bind_addr, &identity).await?;
@@ -1295,6 +1438,7 @@ impl DaemonRuntime {
             notification_store,
             call_log_store,
             sms_store,
+            media_store,
             event_bus: EventBus::default(),
             sessions: RwLock::new(HashMap::new()),
             tcp_addr,
@@ -1672,6 +1816,14 @@ fn spawn_bt_event_bridge(
                     };
                     match ev {
                         BtEvent::DeviceUpdated(dev) => {
+                            if !dev.paired
+                                && state
+                                    .linked_phone
+                                    .get()
+                                    .is_some_and(|p| p.address == dev.address && p.was_bt_paired)
+                            {
+                                state.handle_bt_device_unpaired(&dev.address).await;
+                            }
                             let (media_status, media_title) = dev.media.as_ref().map_or(
                                 (None, None),
                                 |m| (m.status.clone(), m.title.clone()),
@@ -1689,6 +1841,7 @@ fn spawn_bt_event_bridge(
                             });
                         }
                         BtEvent::DeviceRemoved { address } => {
+                            state.handle_bt_device_unpaired(&address).await;
                             state.event_bus.publish(LinkEvent::BluetoothDeviceRemoved {
                                 address: address.to_string(),
                             });
@@ -1732,6 +1885,13 @@ fn push_initial_telemetry(session: &Arc<ActiveSession>) {
         let _ = tx
             .send(PacketPayload::Feature {
                 capability: Capability::sms(),
+                action: "request".to_owned(),
+                body: serde_json::json!({}),
+            })
+            .await;
+        let _ = tx
+            .send(PacketPayload::Feature {
+                capability: Capability::media(),
                 action: "request".to_owned(),
                 body: serde_json::json!({}),
             })

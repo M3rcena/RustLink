@@ -7,6 +7,7 @@ import io.rustlink.android.protocol.Capabilities
 import io.rustlink.android.protocol.DeviceTelemetry
 import io.rustlink.android.protocol.FeatureEnvelopeData
 import io.rustlink.android.protocol.FrameCodec
+import io.rustlink.android.protocol.MediaState
 import io.rustlink.android.protocol.PhoneNotification
 import io.rustlink.android.protocol.SmsThread
 import io.rustlink.android.protocol.WireDeviceInfo
@@ -140,6 +141,20 @@ class RustLinkSession(
                 put("threads", WireJson.encodeToJsonElement(threads))
             },
         )
+    }
+
+    @Throws(IOException::class)
+    fun sendMediaReport(media: MediaState) {
+        sendFeature(
+            capability = Capabilities.MEDIA,
+            action = "report",
+            body = WireJson.encodeToJsonElement(media),
+        )
+    }
+
+    @Throws(IOException::class)
+    fun sendUnpair(reason: String) {
+        sendPayload("unpair", buildJsonObject { put("reason", reason) })
     }
 
     @Throws(IOException::class)

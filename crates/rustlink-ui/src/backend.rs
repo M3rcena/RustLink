@@ -8,7 +8,7 @@ use rustlink_ipc::{
     BtStatusInfo, DaemonStatus, IpcClient, IpcRequest, IpcResponse, LinkedPhoneInfo,
     PeerTelemetryInfo,
 };
-use rustlink_protocol::{CallLogEntry, SmsThread};
+use rustlink_protocol::{CallLogEntry, MediaState, SmsThread};
 use rustlinkd::{DaemonHandle, DaemonRuntime};
 
 #[derive(Debug, Clone)]
@@ -19,6 +19,7 @@ pub(crate) struct DaemonSnapshot {
     pub(crate) bt_devices: Vec<BtDeviceInfo>,
     pub(crate) linked_phone: Option<LinkedPhoneInfo>,
     pub(crate) peer_telemetry: Option<PeerTelemetryInfo>,
+    pub(crate) peer_media: Option<MediaState>,
     pub(crate) notifications: Vec<PeerNotification>,
     pub(crate) calls: Vec<CallLogEntry>,
     pub(crate) messages: Vec<SmsThread>,
@@ -85,6 +86,11 @@ pub(crate) async fn fetch_snapshot(socket_path: &Path) -> Result<DaemonSnapshot,
         _ => None,
     };
 
+    let peer_media = match client.request(&IpcRequest::GetPeerMedia).await {
+        Ok(IpcResponse::PeerMedia(info)) => info,
+        _ => None,
+    };
+
     let notifications = match client.request(&IpcRequest::ListNotifications).await {
         Ok(IpcResponse::Notifications(list)) => list,
         _ => Vec::new(),
@@ -107,6 +113,7 @@ pub(crate) async fn fetch_snapshot(socket_path: &Path) -> Result<DaemonSnapshot,
         bt_devices,
         linked_phone,
         peer_telemetry,
+        peer_media,
         notifications,
         calls,
         messages,
@@ -298,6 +305,22 @@ fn format_feature_event_parts(
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
         return ("SMS", "info", format!("Synced {count} SMS conversations"));
+    }
+    if capability == "rustlink.media" && action == "report" {
+        let status = body
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("idle");
+        let title = body
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let detail = if title.is_empty() {
+            format!("Media: {status}")
+        } else {
+            format!("Media [{status}]: {title}")
+        };
+        return ("MEDIA", "info", detail);
     }
     (
         "PLUGIN",

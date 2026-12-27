@@ -48,6 +48,7 @@ object RustLinkState {
     interface NotificationBridge {
         fun onNotificationPosted(notification: PhoneNotification)
         fun onNotificationRemoved(id: String)
+        fun onListenerReady()
         fun collectActiveNotifications(): List<PhoneNotification>
     }
 }
