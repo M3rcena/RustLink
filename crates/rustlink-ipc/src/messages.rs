@@ -5,7 +5,7 @@ use rustlink_core::{DeviceRecord, FeatureMetadata, LinkEvent, PeerNotification};
 use rustlink_crypto::CertFingerprint;
 use rustlink_protocol::{
     CallLogEntry, Capability, DeviceId, DeviceTelemetry, DeviceType, MediaControlAction,
-    MediaState, SmsThread,
+    MediaState, SimCardInfo, SmsContact, SmsMessage, SmsSendRequest, SmsThread,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -127,12 +127,38 @@ pub enum IpcRequest {
     DismissNotification {
         id: String,
     },
+    /// Sends a direct reply to an Android notification that supports `RemoteInput`
+    /// (e.g. `WhatsApp`, Messenger, Discord, Viber, Google Messages RCS).
+    ReplyNotification {
+        id: String,
+        text: String,
+    },
+    /// Triggers a notification's built-in "Mark as read" action on Android when supported.
+    MarkNotificationRead {
+        id: String,
+    },
     /// Clears all active notifications locally and requests clear on connected peers.
     ClearNotifications,
     /// Lists recent call log entries synced from connected companion phones.
     ListCalls,
     /// Lists recent SMS conversation threads synced from connected companion phones.
     ListMessages,
+    /// Returns cached messages for one SMS/MMS thread, optionally requesting a fresh sync from the phone.
+    GetSmsThread {
+        thread_id: String,
+        #[serde(default)]
+        fetch_from_phone: bool,
+    },
+    /// Sends an SMS reply or new SMS message through the connected companion phone.
+    SendSms {
+        request: SmsSendRequest,
+    },
+    /// Marks an SMS thread read locally and triggers any matching phone notification read action.
+    MarkSmsThreadRead {
+        thread_id: String,
+    },
+    /// Returns synced phone contacts and SIM card slots for composing SMS.
+    GetSmsMeta,
     /// Returns the latest system-wide media playback state reported by a companion phone.
     GetPeerMedia,
     /// Sends a playback command (play/pause/next/previous) to the active companion phone
@@ -182,6 +208,14 @@ pub enum IpcResponse {
     Notifications(Vec<PeerNotification>),
     Calls(Vec<CallLogEntry>),
     Messages(Vec<SmsThread>),
+    SmsMessages {
+        thread_id: String,
+        messages: Vec<SmsMessage>,
+    },
+    SmsMeta {
+        contacts: Vec<SmsContact>,
+        sims: Vec<SimCardInfo>,
+    },
     PeerMedia(Option<MediaState>),
     Error {
         code: String,

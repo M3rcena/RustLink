@@ -22,10 +22,12 @@
     <!-- Resolve real app names & launcher icons for mirrored notifications on Android 11+ -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
-    <!-- Sync recent calls, SMS conversations, and contact display names to Linux PC -->
+    <!-- Sync recent calls, SMS/MMS conversations, dual-SIM info, and send SMS -->
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
 
     <application
         android:allowBackup="false"

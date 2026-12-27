@@ -16,6 +16,7 @@ pub const MAX_NOTIFICATION_ICON_B64_LEN: usize = 32_768;
 pub const MAX_ACTIVE_NOTIFICATIONS: usize = 100;
 
 /// Phone notification mirrored over the `rustlink.notifications` capability.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhoneNotification {
     pub id: String,
@@ -35,6 +36,12 @@ pub struct PhoneNotification {
     /// True when the phone hid the notification contents (e.g. App Lock or private visibility).
     #[serde(default)]
     pub is_locked: bool,
+    /// True when the notification exposes an Android `RemoteInput` direct-reply action.
+    #[serde(default)]
+    pub can_reply: bool,
+    /// True when the notification exposes an Android "Mark as read" action.
+    #[serde(default)]
+    pub can_mark_read: bool,
 }
 
 impl PhoneNotification {
@@ -87,6 +94,8 @@ mod tests {
             dismissable: true,
             app_icon_png: None,
             is_locked: false,
+            can_reply: false,
+            can_mark_read: false,
         };
         assert!(empty.sanitized().is_none());
 
@@ -100,6 +109,8 @@ mod tests {
             dismissable: true,
             app_icon_png: Some("iVBORw0KGgo=\n".to_owned()),
             is_locked: false,
+            can_reply: true,
+            can_mark_read: true,
         };
         let clean = valid.sanitized();
         assert!(clean.is_some());
@@ -109,6 +120,8 @@ mod tests {
             assert_eq!(n.body, "Line 1\nLine 2");
             assert_eq!(n.app_icon_png.as_deref(), Some("iVBORw0KGgo="));
             assert!(!n.is_locked);
+            assert!(n.can_reply);
+            assert!(n.can_mark_read);
         }
 
         let locked = PhoneNotification {
@@ -121,6 +134,8 @@ mod tests {
             dismissable: true,
             app_icon_png: Some("not valid $$$".to_owned()),
             is_locked: true,
+            can_reply: false,
+            can_mark_read: false,
         };
         let clean_locked = locked.sanitized();
         assert!(clean_locked.is_some());

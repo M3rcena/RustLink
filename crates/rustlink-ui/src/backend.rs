@@ -8,7 +8,7 @@ use rustlink_ipc::{
     BtStatusInfo, DaemonStatus, IpcClient, IpcRequest, IpcResponse, LinkedPhoneInfo,
     PeerTelemetryInfo,
 };
-use rustlink_protocol::{CallLogEntry, MediaState, SmsThread};
+use rustlink_protocol::{CallLogEntry, MediaState, SimCardInfo, SmsContact, SmsThread};
 use rustlinkd::{DaemonHandle, DaemonRuntime};
 
 #[derive(Debug, Clone)]
@@ -23,6 +23,8 @@ pub(crate) struct DaemonSnapshot {
     pub(crate) notifications: Vec<PeerNotification>,
     pub(crate) calls: Vec<CallLogEntry>,
     pub(crate) messages: Vec<SmsThread>,
+    pub(crate) contacts: Vec<SmsContact>,
+    pub(crate) sims: Vec<SimCardInfo>,
 }
 
 /// Ensures a daemon is reachable on `paths.socket_path`, starting an embedded
@@ -106,6 +108,11 @@ pub(crate) async fn fetch_snapshot(socket_path: &Path) -> Result<DaemonSnapshot,
         _ => Vec::new(),
     };
 
+    let (contacts, sims) = match client.request(&IpcRequest::GetSmsMeta).await {
+        Ok(IpcResponse::SmsMeta { contacts, sims }) => (contacts, sims),
+        _ => (Vec::new(), Vec::new()),
+    };
+
     Ok(DaemonSnapshot {
         status,
         devices,
@@ -117,6 +124,8 @@ pub(crate) async fn fetch_snapshot(socket_path: &Path) -> Result<DaemonSnapshot,
         notifications,
         calls,
         messages,
+        contacts,
+        sims,
     })
 }
 

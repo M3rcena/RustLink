@@ -1,4 +1,5 @@
 mod backend;
+mod clipboard;
 mod desktop_notify;
 mod icon_cache;
 mod lyrics;
@@ -32,7 +33,9 @@ use clap::Parser;
 use rustlink_bluetooth::{BtAddress, BtMediaCommand};
 use rustlink_core::{AppPaths, LinkEvent};
 use rustlink_ipc::{IpcClient, IpcRequest, IpcResponse};
-use rustlink_protocol::{DeviceId, MediaControlAction, MediaState, PhoneNotification};
+use rustlink_protocol::{
+    DeviceId, MediaControlAction, MediaState, PhoneNotification, SmsMessage, SmsSendRequest,
+};
 use rustlinkd::DaemonHandle;
 use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
 use tracing_subscriber::EnvFilter;
@@ -45,8 +48,9 @@ use crate::generated::{EventRow, MainWindow, SplashWindow, Theme};
 use crate::icon_cache::cache_slint_image_bytes;
 use crate::lyrics::{cached_lyrics, fetch_hd_artwork, fetch_lyrics, lyrics_cache_key};
 use crate::view_model::{
-    LyricsUiState, MediaClockAnchor, apply_lyrics_to_window, apply_media_state_direct,
-    apply_snapshot_direct, format_media_clock, progress_ratio,
+    LyricsUiState, MediaClockAnchor, SmsUiState, apply_lyrics_to_window, apply_media_state_direct,
+    apply_sms_view_to_window, apply_snapshot_direct, current_unix_ms, format_media_clock,
+    progress_ratio,
 };
 
 const MAX_EVENT_LOG: usize = 120;
@@ -79,6 +83,7 @@ struct UiContext {
     scan_owned_by_ui: Arc<AtomicBool>,
     media_clock: Arc<Mutex<MediaClockAnchor>>,
     lyrics_state: Arc<Mutex<LyricsUiState>>,
+    sms_state: Arc<Mutex<SmsUiState>>,
     last_refresh_at: Arc<Mutex<Option<Instant>>>,
     trailing_refresh_scheduled: Arc<AtomicBool>,
     events: Arc<Mutex<VecDeque<EventRow>>>,
@@ -91,9 +96,10 @@ impl UiContext {
         let weak = self.main_weak.clone();
         let show_all = self.show_all_bt_devices.load(Ordering::Relaxed);
         let media_clock = Arc::clone(&self.media_clock);
+        let sms_state = Arc::clone(&self.sms_state);
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(win) = weak.upgrade() {
-                apply_snapshot_direct(&win, &snap, show_all, &media_clock);
+                apply_snapshot_direct(&win, &snap, show_all, &media_clock, &sms_state);
             }
         });
         if let Some(pm) = maybe_media {
@@ -308,6 +314,67 @@ impl UiContext {
     /// Sends a low-latency IPC command without triggering a full 10-call
     /// snapshot fetch afterward (used for media controls where the phone pushes
     /// back a lightweight delta `rustlink.media:report` immediately).
+    fn load_sms_thread(self: &Arc<Self>, thread_id: &str, fetch_from_phone: bool) {
+        let tid = thread_id.trim().to_owned();
+        if tid.is_empty() {
+            return;
+        }
+        if let Ok(mut sms) = self.sms_state.lock()
+            && sms.active_thread_id != tid
+        {
+            sms.active_thread_id.clone_from(&tid);
+            sms.active_messages.clear();
+        }
+        let weak = self.main_weak.clone();
+        let sms_arc = Arc::clone(&self.sms_state);
+        let show_loading = fetch_from_phone;
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(w) = weak.upgrade() {
+                if show_loading {
+                    w.set_sms_thread_loading(true);
+                }
+                if let Ok(sms) = sms_arc.lock() {
+                    apply_sms_view_to_window(&w, &sms, current_unix_ms());
+                }
+            }
+        });
+
+        let ctx = Arc::clone(self);
+        self.rt.spawn(async move {
+            match send_ipc(
+                &ctx.socket_path,
+                IpcRequest::GetSmsThread {
+                    thread_id: tid.clone(),
+                    fetch_from_phone,
+                },
+            )
+            .await
+            {
+                Ok(IpcResponse::SmsMessages {
+                    thread_id: resp_tid,
+                    messages,
+                }) => {
+                    let weak = ctx.main_weak.clone();
+                    let sms_arc = Arc::clone(&ctx.sms_state);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = weak.upgrade()
+                            && let Ok(mut sms) = sms_arc.lock()
+                            && sms.active_thread_id == resp_tid
+                        {
+                            sms.active_messages = messages;
+                            if !fetch_from_phone || !sms.active_messages.is_empty() {
+                                w.set_sms_thread_loading(false);
+                            }
+                            apply_sms_view_to_window(&w, &sms, current_unix_ms());
+                        }
+                    });
+                }
+                Ok(_) => {}
+                Err(err) => ctx.set_notice(err, true),
+            }
+        });
+    }
+
     fn dispatch_ipc_fire_and_forget(self: &Arc<Self>, req: IpcRequest) {
         let ctx = Arc::clone(self);
         self.rt.spawn(async move {
@@ -508,6 +575,7 @@ fn run_main_window(
 
     let media_clock = Arc::new(Mutex::new(MediaClockAnchor::default()));
     let lyrics_state = Arc::new(Mutex::new(LyricsUiState::default()));
+    let sms_state = Arc::new(Mutex::new(SmsUiState::default()));
     let should_auto_scan = initial_snapshot
         .as_ref()
         .is_some_and(|s| s.linked_phone.is_none() && s.bt_status.is_some());
@@ -516,7 +584,7 @@ fn run_main_window(
     main_win.set_local_socket_path(socket_path.display().to_string().into());
     let initial_media = initial_snapshot.as_ref().and_then(|s| s.peer_media.clone());
     if let Some(snap) = initial_snapshot {
-        apply_snapshot_direct(&main_win, &snap, false, &media_clock);
+        apply_snapshot_direct(&main_win, &snap, false, &media_clock, &sms_state);
     }
     if let Some(err) = initial_error {
         main_win.set_notice_text(err.into());
@@ -530,6 +598,7 @@ fn run_main_window(
         scan_owned_by_ui,
         media_clock: Arc::clone(&media_clock),
         lyrics_state: Arc::clone(&lyrics_state),
+        sms_state: Arc::clone(&sms_state),
         last_refresh_at: Arc::new(Mutex::new(None)),
         trailing_refresh_scheduled: Arc::new(AtomicBool::new(false)),
         events: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_EVENT_LOG))),
@@ -542,6 +611,7 @@ fn run_main_window(
 
     wire_shell_callbacks(&main_win, &ctx);
     wire_bluetooth_callbacks(&main_win, &ctx);
+    wire_messages_and_reply_callbacks(&main_win, &ctx);
     spawn_event_subscriber(Arc::clone(&ctx));
 
     // Check lyric sync every 250 ms for tight beat-accurate highlighting, while
@@ -752,6 +822,29 @@ fn wire_linked_phone_actions(win: &MainWindow, ctx: &Arc<UiContext>) {
     });
 
     let c = Arc::clone(ctx);
+    win.on_reply_notification(move |id, text| {
+        let trimmed = text.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        c.dispatch_ipc(
+            IpcRequest::ReplyNotification {
+                id: id.to_string(),
+                text: trimmed,
+            },
+            false,
+        );
+    });
+
+    let c = Arc::clone(ctx);
+    win.on_mark_notification_read(move |id| {
+        c.dispatch_ipc(
+            IpcRequest::MarkNotificationRead { id: id.to_string() },
+            true,
+        );
+    });
+
+    let c = Arc::clone(ctx);
     win.on_clear_notifications(move || {
         c.dispatch_ipc(IpcRequest::ClearNotifications, true);
     });
@@ -948,6 +1041,160 @@ fn wire_media_lyrics_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
     });
 }
 
+fn wire_messages_and_reply_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
+    wire_sms_navigation_callbacks(win, ctx);
+    wire_sms_action_callbacks(win, ctx);
+}
+
+fn wire_sms_navigation_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_open_message_thread(move |tid| {
+        if let Some(w) = weak.upgrade() {
+            w.set_active_tab(3);
+        }
+        c.load_sms_thread(tid.as_str(), true);
+    });
+
+    let c = Arc::clone(ctx);
+    win.on_select_sms_thread(move |tid| {
+        c.load_sms_thread(tid.as_str(), true);
+    });
+
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_sms_search_changed(move |query| {
+        if let Ok(mut sms) = c.sms_state.lock() {
+            sms.search_query = query.to_string();
+            if let Some(w) = weak.upgrade() {
+                apply_sms_view_to_window(&w, &sms, current_unix_ms());
+            }
+        }
+    });
+
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_sms_filter_changed(move |mode| {
+        if let Ok(mut sms) = c.sms_state.lock() {
+            sms.filter_mode = mode;
+            if let Some(w) = weak.upgrade() {
+                apply_sms_view_to_window(&w, &sms, current_unix_ms());
+            }
+        }
+    });
+
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_sms_cycle_sim(move || {
+        if let Ok(mut sms) = c.sms_state.lock()
+            && !sms.sims.is_empty()
+        {
+            sms.selected_sim_idx = (sms.selected_sim_idx + 1) % sms.sims.len();
+            if let Some(w) = weak.upgrade() {
+                apply_sms_view_to_window(&w, &sms, current_unix_ms());
+            }
+        }
+    });
+}
+
+fn wire_sms_action_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_send_sms(move |address, body, thread_id| {
+        let addr = address.trim().to_owned();
+        let text = body.trim().to_owned();
+        if addr.is_empty() || text.is_empty() {
+            return;
+        }
+        let tid_opt = (!thread_id.trim().is_empty()).then(|| thread_id.trim().to_owned());
+        let sub_id = c
+            .sms_state
+            .lock()
+            .ok()
+            .and_then(|s| s.selected_subscription_id());
+
+        // Optimistically render the outgoing SMS bubble while Android sends it.
+        if let Some(ref tid) = tid_opt
+            && let Ok(mut sms) = c.sms_state.lock()
+            && sms.active_thread_id == *tid
+        {
+            let now = current_unix_ms();
+            sms.active_messages.push(SmsMessage {
+                id: format!("local-{now}"),
+                thread_id: tid.clone(),
+                address: addr.clone(),
+                body: text.clone(),
+                timestamp_ms: now,
+                incoming: false,
+                is_mms: false,
+                status: "sending".to_owned(),
+                image_b64: None,
+            });
+            if let Some(w) = weak.upgrade() {
+                apply_sms_view_to_window(&w, &sms, now);
+            }
+        }
+
+        c.dispatch_ipc(
+            IpcRequest::SendSms {
+                request: SmsSendRequest {
+                    address: addr,
+                    body: text,
+                    thread_id: tid_opt,
+                    subscription_id: sub_id,
+                },
+            },
+            true,
+        );
+    });
+
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_mark_sms_thread_read(move |tid| {
+        let clean = tid.trim().to_owned();
+        if clean.is_empty() {
+            return;
+        }
+        if let Ok(mut sms) = c.sms_state.lock() {
+            for t in &mut sms.threads {
+                if t.thread_id == clean {
+                    t.unread = false;
+                    t.unread_count = 0;
+                }
+            }
+            if let Some(w) = weak.upgrade() {
+                apply_sms_view_to_window(&w, &sms, current_unix_ms());
+            }
+        }
+        c.dispatch_ipc(IpcRequest::MarkSmsThreadRead { thread_id: clean }, true);
+    });
+
+    let c = Arc::clone(ctx);
+    win.on_refresh_sms_thread(move || {
+        let active = c
+            .sms_state
+            .lock()
+            .ok()
+            .map(|s| s.active_thread_id.clone())
+            .unwrap_or_default();
+        if !active.is_empty() {
+            c.load_sms_thread(&active, true);
+        }
+    });
+
+    let c = Arc::clone(ctx);
+    win.on_copy_otp_code(move |code| {
+        let trimmed = code.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        match clipboard::copy_text(trimmed) {
+            Ok(()) => c.set_notice(format!("Copied verification code {trimmed}"), false),
+            Err(err) => c.set_notice(err, true),
+        }
+    });
+}
+
 fn current_pending_pair_id(weak: &Weak<MainWindow>) -> Option<DeviceId> {
     let win = weak.upgrade()?;
     let raw = win.get_pending_pair_device_id();
@@ -1046,6 +1293,34 @@ fn handle_live_event_side_effects(ctx: &Arc<UiContext>, ev: &LinkEvent) {
                 });
                 ctx.sync_lyrics_for_media(&media_for_lyrics);
                 return;
+            }
+            if capability.as_str() == "rustlink.sms" {
+                if action == "thread"
+                    && let Some(tid) = body.get("thread_id").and_then(serde_json::Value::as_str)
+                {
+                    let matches_active = ctx
+                        .sms_state
+                        .lock()
+                        .is_ok_and(|s| s.active_thread_id == tid);
+                    if matches_active {
+                        ctx.load_sms_thread(tid, false);
+                    }
+                    return;
+                }
+                if action == "sent" {
+                    let ok = body
+                        .get("ok")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    if !ok {
+                        let err = body
+                            .get("error")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("Failed to send SMS on phone");
+                        ctx.set_notice(err.to_owned(), true);
+                    }
+                    return;
+                }
             }
             if capability.as_str() == "rustlink.notifications" {
                 if action == "posted"

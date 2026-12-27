@@ -387,6 +387,18 @@ fn render_response(response: &IpcResponse, identity_only: bool) -> Result<(), St
         IpcResponse::Notifications(list) => render_notifications(list),
         IpcResponse::Calls(list) => render_calls(list),
         IpcResponse::Messages(list) => render_messages(list),
+        IpcResponse::SmsMessages {
+            thread_id,
+            messages,
+        } => write_stdout(&format!(
+            "Thread {thread_id}: {} message(s)",
+            messages.len()
+        )),
+        IpcResponse::SmsMeta { contacts, sims } => write_stdout(&format!(
+            "Synced {} contact(s) and {} SIM slot(s)",
+            contacts.len(),
+            sims.len()
+        )),
         IpcResponse::PeerMedia(media) => render_peer_media(media.as_ref()),
         IpcResponse::Ok { message } => write_stdout(message),
         IpcResponse::Subscribed => write_stdout("Subscribed to live events."),

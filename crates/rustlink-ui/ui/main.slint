@@ -9,6 +9,10 @@ import {
     MediaSessionRow,
     MessagePreviewRow,
     NotificationRow,
+    SmsBubbleRow,
+    SmsContactRow,
+    SmsSimRow,
+    SmsThreadRow,
     Theme,
 } from "./theme.slint";
 import {
@@ -24,6 +28,7 @@ import { SplashWindow } from "./splash.slint";
 import { WelcomeView } from "./welcome.slint";
 import { HomeView } from "./home.slint";
 import { MediaView } from "./media.slint";
+import { MessagesView } from "./messages.slint";
 
 export {
     BtCandidateRow,
@@ -35,6 +40,10 @@ export {
     MediaSessionRow,
     MessagePreviewRow,
     NotificationRow,
+    SmsBubbleRow,
+    SmsContactRow,
+    SmsSimRow,
+    SmsThreadRow,
     Theme,
     SplashWindow,
 }
@@ -376,7 +385,21 @@ export component MainWindow inherits Window {
     in-out property <[CallPreviewRow]> call_previews: [];
     in-out property <[CallPreviewRow]> all_calls: [];
     in-out property <[MessagePreviewRow]> message_previews: [];
-    in-out property <[MessagePreviewRow]> all_messages: [];
+    in-out property <[SmsThreadRow]> sms_threads: [];
+    in-out property <[SmsBubbleRow]> sms_bubbles: [];
+    in-out property <[SmsContactRow]> sms_contacts: [];
+    in-out property <[SmsSimRow]> sms_sims: [];
+    in-out property <string> sms_active_sim_label: "";
+    in-out property <int> sms_unread_total: 0;
+    in-out property <int> sms_filter_mode: 0;
+    in-out property <string> sms_active_thread_id: "";
+    in-out property <string> sms_active_contact_name: "";
+    in-out property <string> sms_active_address: "";
+    in-out property <string> sms_active_initials: "?";
+    in-out property <image> sms_active_avatar;
+    in-out property <bool> sms_active_has_avatar: false;
+    in-out property <bool> sms_active_unread: false;
+    in-out property <bool> sms_thread_loading: false;
     in-out property <[EventRow]> events: [];
     in-out property <[FeatureRow]> features: [];
 
@@ -402,7 +425,18 @@ export component MainWindow inherits Window {
     callback linked_media_skip_to_queue_item(string);
     callback linked_media_toggle_lyrics();
     callback dismiss_notification(string);
+    callback reply_notification(string, string);
+    callback mark_notification_read(string);
     callback clear_notifications();
+    callback open_message_thread(string);
+    callback select_sms_thread(string);
+    callback sms_search_changed(string);
+    callback sms_filter_changed(int);
+    callback sms_cycle_sim();
+    callback send_sms(string, string, string);
+    callback mark_sms_thread_read(string);
+    callback refresh_sms_thread();
+    callback copy_otp_code(string);
     callback accept_pending_pair();
     callback reject_pending_pair();
     callback clear_events();
@@ -586,6 +620,7 @@ export component MainWindow inherits Window {
                         icon_commands: "M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z";
                         active: root.active_tab == 3;
                         collapsed: root.sidebar_collapsed;
+                        badge_text: root.sms_unread_total > 0 ? "\{root.sms_unread_total}" : "";
                         clicked => { root.active_tab = 3; }
                     }
 
@@ -779,7 +814,10 @@ export component MainWindow inherits Window {
                     refresh_phone => { root.refresh_requested(); }
                     media_command(cmd) => { root.linked_media_command(cmd); }
                     dismiss_notification(id) => { root.dismiss_notification(id); }
+                    reply_notification(id, text) => { root.reply_notification(id, text); }
+                    mark_notification_read(id) => { root.mark_notification_read(id); }
                     clear_notifications => { root.clear_notifications(); }
+                    open_message_thread(tid) => { root.open_message_thread(tid); }
                     open_tab(idx) => { root.active_tab = idx; }
                     select_theme_preset(idx) => { root.select_theme_preset(idx); }
                     toggle_theme => { root.toggle_theme(); }
@@ -850,8 +888,55 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // Full-width scrollable container for Tabs 2..7
-            if root.active_tab >= 2: ScrollView {
+            // Full-height non-squeezed layout for Messages Tab 3
+            if root.active_tab == 3: VerticalLayout {
+                width: 100%;
+                height: 100%;
+                padding: 28px;
+                spacing: 16px;
+
+                if root.notice_text != "": NoticeBanner {
+                    vertical-stretch: 0;
+                    text: root.notice_text;
+                    is_error: root.notice_is_error;
+                    dismiss => { root.dismiss_notice(); }
+                }
+
+                MessagesView {
+                    vertical-stretch: 1;
+                    phone_connected: root.linked_phone_connected;
+                    threads: root.sms_threads;
+                    bubbles: root.sms_bubbles;
+                    contacts: root.sms_contacts;
+                    sims: root.sms_sims;
+                    active_sim_label: root.sms_active_sim_label;
+                    unread_total: root.sms_unread_total;
+                    filter_mode: root.sms_filter_mode;
+                    active_thread_id: root.sms_active_thread_id;
+                    active_contact_name: root.sms_active_contact_name;
+                    active_address: root.sms_active_address;
+                    active_initials: root.sms_active_initials;
+                    active_avatar: root.sms_active_avatar;
+                    active_has_avatar: root.sms_active_has_avatar;
+                    active_unread: root.sms_active_unread;
+                    thread_loading: root.sms_thread_loading;
+
+                    select_thread(tid) => { root.select_sms_thread(tid); }
+                    search_changed(q) => { root.sms_search_changed(q); }
+                    filter_changed(m) => { root.sms_filter_changed(m); }
+                    cycle_sim => { root.sms_cycle_sim(); }
+                    send_sms(addr, body, tid) => { root.send_sms(addr, body, tid); }
+                    mark_thread_read(tid) => { root.mark_sms_thread_read(tid); }
+                    refresh_active_thread => { root.refresh_sms_thread(); }
+                    refresh_threads => { root.refresh_requested(); }
+                    copy_otp(code) => { root.copy_otp_code(code); }
+                    select_theme_preset(idx) => { root.select_theme_preset(idx); }
+                    toggle_theme => { root.toggle_theme(); }
+                }
+            }
+
+            // Full-width scrollable container for Tabs 2 and 4..7
+            if root.active_tab == 2 || root.active_tab >= 4: ScrollView {
                 width: 100%;
                 height: 100%;
 
@@ -938,88 +1023,6 @@ export component MainWindow inherits Window {
 
                                         Text {
                                             text: call.time_text;
-                                            color: Theme.text_muted;
-                                            font-size: 12px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // TAB 3: FULL SMS MESSAGES
-                    if root.active_tab == 3: VerticalLayout {
-                        spacing: 18px;
-
-                        HorizontalLayout {
-                            alignment: space-between;
-                            Text {
-                                text: "SMS Messages";
-                                color: Theme.text_primary;
-                                font-size: 24px;
-                                font-weight: 800;
-                                vertical-alignment: center;
-                            }
-                            SecondaryButton {
-                                btn_height: 34px;
-                                text: "Refresh";
-                                clicked => { root.refresh_requested(); }
-                            }
-                        }
-
-                        Rectangle {
-                            border-radius: 20px;
-                            background: Theme.bg_card;
-                            border-width: 1px;
-                            border-color: Theme.border_subtle;
-                            drop-shadow-blur: 16px;
-                            drop-shadow-color: Theme.card_shadow_color;
-
-                            VerticalLayout {
-                                padding: 20px;
-                                spacing: 10px;
-
-                                if root.all_messages.length == 0: Text {
-                                    text: "No SMS messages synced yet. Allow SMS permission in RustLink on your phone to see your text messages here.";
-                                    color: Theme.text_muted;
-                                    font-size: 13.5px;
-                                    wrap: word-wrap;
-                                }
-
-                                for msg in root.all_messages: Rectangle {
-                                    border-radius: 13px;
-                                    background: Theme.bg_card_secondary;
-                                    border-width: 1px;
-                                    border-color: Theme.border_subtle;
-
-                                    HorizontalLayout {
-                                        padding: 14px;
-                                        alignment: space-between;
-                                        spacing: 12px;
-
-                                        VerticalLayout {
-                                            horizontal-stretch: 1;
-                                            spacing: 3px;
-
-                                            Text {
-                                                text: msg.sender;
-                                                color: Theme.text_primary;
-                                                font-size: 14px;
-                                                font-weight: 700;
-                                                overflow: elide;
-                                            }
-                                            Text {
-                                                text: msg.snippet;
-                                                color: Theme.text_secondary;
-                                                font-size: 12.5px;
-                                                wrap: word-wrap;
-                                            }
-                                        }
-
-                                        Text {
-                                            text: msg.time_text;
                                             color: Theme.text_muted;
                                             font-size: 12px;
                                             font-weight: 600;

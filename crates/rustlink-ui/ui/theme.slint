@@ -32,6 +32,8 @@ export struct NotificationRow {
     icon: image,
     has_icon: bool,
     is_locked: bool,
+    can_reply: bool,
+    can_mark_read: bool,
 }
 
 export struct CallPreviewRow {
@@ -42,9 +44,49 @@ export struct CallPreviewRow {
 }
 
 export struct MessagePreviewRow {
+    thread_id: string,
     sender: string,
     snippet: string,
     time_text: string,
+    unread: bool,
+}
+
+export struct SmsThreadRow {
+    thread_id: string,
+    address: string,
+    contact_name: string,
+    initials: string,
+    snippet: string,
+    time_text: string,
+    unread: bool,
+    unread_count: int,
+    incoming: bool,
+    avatar: image,
+    has_avatar: bool,
+}
+
+export struct SmsBubbleRow {
+    id: string,
+    body: string,
+    time_text: string,
+    incoming: bool,
+    is_mms: bool,
+    status: string,
+    otp_code: string,
+    image: image,
+    has_image: bool,
+}
+
+export struct SmsContactRow {
+    name: string,
+    initials: string,
+    number: string,
+}
+
+export struct SmsSimRow {
+    subscription_id: int,
+    label: string,
+    carrier: string,
 }
 
 export struct MediaSessionRow {

@@ -8,6 +8,9 @@ import io.rustlink.android.protocol.DeviceTelemetry
 import io.rustlink.android.protocol.FrameCodec
 import io.rustlink.android.protocol.MediaState
 import io.rustlink.android.protocol.PhoneNotification
+import io.rustlink.android.protocol.SimCardInfo
+import io.rustlink.android.protocol.SmsContact
+import io.rustlink.android.protocol.SmsMessage
 import io.rustlink.android.protocol.SmsThread
 import io.rustlink.android.protocol.WireDeviceInfo
 import io.rustlink.android.protocol.WireEnvelope
@@ -137,6 +140,44 @@ class RustLinkSession(
             action = "sync",
             body = buildJsonObject {
                 put("threads", WireJson.encodeToJsonElement(threads))
+            },
+        )
+    }
+
+    @Throws(IOException::class)
+    fun sendSmsThread(threadId: String, messages: List<SmsMessage>) {
+        sendFeature(
+            capability = Capabilities.SMS,
+            action = "thread",
+            body = buildJsonObject {
+                put("thread_id", threadId)
+                put("messages", WireJson.encodeToJsonElement(messages))
+            },
+        )
+    }
+
+    @Throws(IOException::class)
+    fun sendSmsMeta(contacts: List<SmsContact>, sims: List<SimCardInfo>) {
+        sendFeature(
+            capability = Capabilities.SMS,
+            action = "meta",
+            body = buildJsonObject {
+                put("contacts", WireJson.encodeToJsonElement(contacts))
+                put("sims", WireJson.encodeToJsonElement(sims))
+            },
+        )
+    }
+
+    @Throws(IOException::class)
+    fun sendSmsSent(ok: Boolean, threadId: String?, address: String, error: String?) {
+        sendFeature(
+            capability = Capabilities.SMS,
+            action = "sent",
+            body = buildJsonObject {
+                put("ok", ok)
+                if (!threadId.isNullOrBlank()) put("thread_id", threadId)
+                put("address", address)
+                if (!error.isNullOrBlank()) put("error", error)
             },
         )
     }

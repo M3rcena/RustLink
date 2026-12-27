@@ -9,7 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use rustlink_bluetooth::BtAddress;
 use rustlink_ipc::{IpcClient, IpcRequest, IpcResponse};
-use rustlink_protocol::MediaControlAction;
+use rustlink_protocol::{MediaControlAction, SmsSendRequest};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -274,6 +274,23 @@ async fn dispatch_route(req: &HttpRequest, socket_path: &Path) -> HttpResponse {
         }
         ("GET", "/api/calls") => proxy_ipc(socket_path, &IpcRequest::ListCalls).await,
         ("GET", "/api/messages") => proxy_ipc(socket_path, &IpcRequest::ListMessages).await,
+        ("GET", "/api/messages/meta") => proxy_ipc(socket_path, &IpcRequest::GetSmsMeta).await,
+        ("GET", p) if p.starts_with("/api/messages/thread/") => {
+            let raw = p.trim_start_matches("/api/messages/thread/");
+            let thread_id = percent_decode(raw).trim().to_owned();
+            if thread_id.is_empty() {
+                HttpResponse::error(400, "missing thread_id")
+            } else {
+                proxy_ipc(
+                    socket_path,
+                    &IpcRequest::GetSmsThread {
+                        thread_id,
+                        fetch_from_phone: true,
+                    },
+                )
+                .await
+            }
+        }
         ("GET", p) if p.starts_with("/api/bt/device/") => {
             let raw = p.trim_start_matches("/api/bt/device/");
             let decoded = percent_decode(raw);
@@ -336,7 +353,44 @@ fn build_post_ipc_request(path: &str, body: &[u8]) -> Result<IpcRequest, HttpRes
                 .ok_or_else(|| HttpResponse::error(400, "missing non-empty \"id\" field"))?;
             Ok(IpcRequest::DismissNotification { id: id.to_owned() })
         }
+        "/api/notifications/reply" => {
+            let id = json_body
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| HttpResponse::error(400, "missing non-empty \"id\" field"))?;
+            let text = json_body
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| HttpResponse::error(400, "missing non-empty \"text\" field"))?;
+            Ok(IpcRequest::ReplyNotification {
+                id: id.to_owned(),
+                text: text.to_owned(),
+            })
+        }
+        "/api/notifications/mark-read" => {
+            let id = json_body
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| HttpResponse::error(400, "missing non-empty \"id\" field"))?;
+            Ok(IpcRequest::MarkNotificationRead { id: id.to_owned() })
+        }
         "/api/notifications/clear" => Ok(IpcRequest::ClearNotifications),
+        "/api/messages/send" => serde_json::from_value::<SmsSendRequest>(json_body)
+            .map(|request| IpcRequest::SendSms { request })
+            .map_err(|err| HttpResponse::error(400, format!("invalid SmsSendRequest JSON: {err}"))),
+        "/api/messages/read" => {
+            let thread_id = json_body
+                .get("thread_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| HttpResponse::error(400, "missing non-empty \"thread_id\" field"))?;
+            Ok(IpcRequest::MarkSmsThreadRead {
+                thread_id: thread_id.to_owned(),
+            })
+        }
         "/api/ipc" => serde_json::from_value::<IpcRequest>(json_body)
             .map_err(|err| HttpResponse::error(400, format!("invalid raw IpcRequest JSON: {err}"))),
         _ => Err(HttpResponse::error(

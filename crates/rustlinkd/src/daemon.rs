@@ -25,7 +25,7 @@ use rustlink_ipc::{
 };
 use rustlink_protocol::{
     Capability, DeviceId, DeviceInfo, DiscoveryBeacon, MediaControlAction, PROTOCOL_VERSION,
-    PacketPayload,
+    PacketPayload, SmsSendRequest,
 };
 use rustlink_transport::{
     DiscoveryError, LanDiscovery, PeerEndpoint, PeerSession, TlsServer, TransportError,
@@ -692,9 +692,25 @@ impl DaemonState {
                 IpcResponse::Notifications(self.notification_store.list())
             }
             IpcRequest::DismissNotification { id } => self.ipc_dismiss_notification(&id).await,
+            IpcRequest::ReplyNotification { id, text } => {
+                self.ipc_reply_notification(&id, &text).await
+            }
+            IpcRequest::MarkNotificationRead { id } => self.ipc_mark_notification_read(&id).await,
             IpcRequest::ClearNotifications => self.ipc_clear_notifications().await,
             IpcRequest::ListCalls => IpcResponse::Calls(self.call_log_store.list()),
             IpcRequest::ListMessages => IpcResponse::Messages(self.sms_store.list()),
+            IpcRequest::GetSmsThread {
+                thread_id,
+                fetch_from_phone,
+            } => self.ipc_get_sms_thread(&thread_id, fetch_from_phone).await,
+            IpcRequest::SendSms { request } => self.ipc_send_sms(request).await,
+            IpcRequest::MarkSmsThreadRead { thread_id } => {
+                self.ipc_mark_sms_thread_read(&thread_id).await
+            }
+            IpcRequest::GetSmsMeta => IpcResponse::SmsMeta {
+                contacts: self.sms_store.contacts(),
+                sims: self.sms_store.sims(),
+            },
             IpcRequest::GetPeerMedia => IpcResponse::PeerMedia(self.media_store.latest()),
             IpcRequest::MediaCommand { command } => {
                 let action = match command {
@@ -706,6 +722,127 @@ impl DaemonState {
                 self.ipc_media_control(action).await
             }
             IpcRequest::MediaControl { action } => self.ipc_media_control(action).await,
+        }
+    }
+
+    async fn active_trusted_session(&self) -> Option<Arc<ActiveSession>> {
+        let guard = self.sessions.read().await;
+        guard
+            .values()
+            .find(|s| s.trusted.load(Ordering::Acquire))
+            .cloned()
+    }
+
+    async fn ipc_reply_notification(&self, id: &str, text: &str) -> IpcResponse {
+        let trimmed = text.trim();
+        if id.trim().is_empty() || trimmed.is_empty() {
+            return error_resp("invalid_request", "notification id and reply text required");
+        }
+        let Some(session) = self.active_trusted_session().await else {
+            return error_resp("not_connected", "no paired companion phone connected");
+        };
+        let sent = session
+            .tx
+            .send(PacketPayload::Feature {
+                capability: Capability::notifications(),
+                action: "reply".to_owned(),
+                body: serde_json::json!({ "id": id, "text": trimmed }),
+            })
+            .await;
+        match sent {
+            Ok(()) => IpcResponse::Ok {
+                message: "sent direct reply to phone".to_owned(),
+            },
+            Err(err) => error_resp("send_failed", err.to_string()),
+        }
+    }
+
+    async fn ipc_mark_notification_read(&self, id: &str) -> IpcResponse {
+        if id.trim().is_empty() {
+            return error_resp("invalid_request", "notification id required");
+        }
+        let Some(session) = self.active_trusted_session().await else {
+            return error_resp("not_connected", "no paired companion phone connected");
+        };
+        let _ = session
+            .tx
+            .send(PacketPayload::Feature {
+                capability: Capability::notifications(),
+                action: "mark_read".to_owned(),
+                body: serde_json::json!({ "id": id }),
+            })
+            .await;
+        IpcResponse::Ok {
+            message: "marked notification read".to_owned(),
+        }
+    }
+
+    async fn ipc_get_sms_thread(&self, thread_id: &str, fetch_from_phone: bool) -> IpcResponse {
+        let tid = thread_id.trim().to_owned();
+        if tid.is_empty() {
+            return error_resp("invalid_request", "thread_id cannot be empty");
+        }
+        if fetch_from_phone && let Some(session) = self.active_trusted_session().await {
+            let _ = session
+                .tx
+                .send(PacketPayload::Feature {
+                    capability: Capability::sms(),
+                    action: "thread_request".to_owned(),
+                    body: serde_json::json!({ "thread_id": tid }),
+                })
+                .await;
+        }
+        let messages = self.sms_store.messages_for_thread(&tid);
+        IpcResponse::SmsMessages {
+            thread_id: tid,
+            messages,
+        }
+    }
+
+    async fn ipc_send_sms(&self, request: SmsSendRequest) -> IpcResponse {
+        let Some(clean) = request.sanitized() else {
+            return error_resp("invalid_request", "recipient address and body are required");
+        };
+        let Some(session) = self.active_trusted_session().await else {
+            return error_resp("not_connected", "no paired companion phone connected");
+        };
+        let Ok(body) = serde_json::to_value(&clean) else {
+            return error_resp("internal_error", "failed to serialize SMS send request");
+        };
+        match session
+            .tx
+            .send(PacketPayload::Feature {
+                capability: Capability::sms(),
+                action: "send".to_owned(),
+                body,
+            })
+            .await
+        {
+            Ok(()) => IpcResponse::Ok {
+                message: format!("sending SMS to {}", clean.address),
+            },
+            Err(err) => error_resp("send_failed", err.to_string()),
+        }
+    }
+
+    async fn ipc_mark_sms_thread_read(&self, thread_id: &str) -> IpcResponse {
+        let tid = thread_id.trim();
+        if tid.is_empty() {
+            return error_resp("invalid_request", "thread_id cannot be empty");
+        }
+        self.sms_store.mark_thread_read_local(tid);
+        if let Some(session) = self.active_trusted_session().await {
+            let _ = session
+                .tx
+                .send(PacketPayload::Feature {
+                    capability: Capability::sms(),
+                    action: "mark_read".to_owned(),
+                    body: serde_json::json!({ "thread_id": tid }),
+                })
+                .await;
+        }
+        IpcResponse::Ok {
+            message: format!("marked thread {tid} read"),
         }
     }
 

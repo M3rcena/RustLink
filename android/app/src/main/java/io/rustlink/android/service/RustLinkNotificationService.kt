@@ -2,12 +2,16 @@ package io.rustlink.android.service
 
 import android.app.KeyguardManager
 import android.app.Notification
+import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.provider.Telephony
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -192,6 +196,8 @@ class RustLinkNotificationService : NotificationListenerService() {
         }
 
         val iconPng = resolveAppIconBase64(sbn)
+        val canReply = !isLocked && findReplyAction(n) != null
+        val canMarkRead = !isLocked && findMarkReadAction(n) != null
 
         return PhoneNotification(
             id = sbn.key,
@@ -203,6 +209,8 @@ class RustLinkNotificationService : NotificationListenerService() {
             dismissable = sbn.isClearable,
             appIconPng = iconPng,
             isLocked = isLocked,
+            canReply = canReply,
+            canMarkRead = canMarkRead,
         )
     }
 
@@ -348,5 +356,114 @@ class RustLinkNotificationService : NotificationListenerService() {
                 }
             }
         }
+
+        fun replyRemote(key: String, text: String) {
+            val svc = instance ?: run {
+                Log.w(TAG, "replyRemote skipped: NotificationListenerService not bound")
+                return
+            }
+            val replyText = text.trim()
+            if (replyText.isEmpty()) return
+
+            mainHandler.post {
+                runCatching {
+                    val active = svc.activeNotifications.orEmpty()
+                    val matched = active.firstOrNull { it.key == key }
+                        ?: active.firstOrNull { it.key.startsWith(key) }
+                        ?: return@runCatching
+                    val action = findReplyAction(matched.notification) ?: return@runCatching
+                    val remoteInputs = action.remoteInputs ?: return@runCatching
+                    val fillIn = Intent()
+                    val bundle = Bundle()
+                    for (ri in remoteInputs) {
+                        bundle.putCharSequence(ri.resultKey, replyText)
+                    }
+                    RemoteInput.addResultsToIntent(remoteInputs, fillIn, bundle)
+                    action.actionIntent.send(svc, 0, fillIn)
+                }.onFailure { err ->
+                    Log.w(TAG, "replyRemote failed for key=$key: ${err.message}")
+                }
+            }
+        }
+
+        fun markReadRemote(key: String) {
+            val svc = instance ?: return
+            mainHandler.post {
+                runCatching {
+                    val active = svc.activeNotifications.orEmpty()
+                    val matched = active.firstOrNull { it.key == key }
+                        ?: active.firstOrNull { it.key.startsWith(key) }
+                        ?: return@runCatching
+                    val action = findMarkReadAction(matched.notification)
+                    if (action != null) {
+                        action.actionIntent.send()
+                    } else if (matched.isClearable) {
+                        svc.cancelNotification(matched.key)
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "markReadRemote failed for key=$key: ${err.message}")
+                }
+            }
+        }
+
+        fun markSmsNotificationRead(address: String, contactName: String) {
+            val svc = instance ?: return
+            val digits = address.filter { it.isDigit() }
+            val tail = if (digits.length >= 7) digits.takeLast(7) else digits
+            val nameLower = contactName.trim().lowercase()
+            val defaultSmsPkg = runCatching { Telephony.Sms.getDefaultSmsPackage(svc) }.getOrNull()
+
+            mainHandler.post {
+                runCatching {
+                    val active = svc.activeNotifications.orEmpty()
+                    for (sbn in active) {
+                        val pkg = sbn.packageName
+                        val isSmsApp = pkg == defaultSmsPkg ||
+                            pkg.contains("messaging", ignoreCase = true) ||
+                            pkg.contains("mms", ignoreCase = true) ||
+                            pkg.contains("sms", ignoreCase = true)
+                        if (!isSmsApp) continue
+
+                        val extras = sbn.notification.extras
+                        val title = (extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)
+                            ?: extras.getCharSequence(Notification.EXTRA_TITLE))
+                            ?.toString().orEmpty()
+                        val titleDigits = title.filter { it.isDigit() }
+                        val matchesName = nameLower.isNotEmpty() && title.lowercase().contains(nameLower)
+                        val matchesPhone = tail.isNotEmpty() && titleDigits.endsWith(tail)
+                        if (!matchesName && !matchesPhone) continue
+
+                        val action = findMarkReadAction(sbn.notification)
+                        if (action != null) {
+                            action.actionIntent.send()
+                        } else if (sbn.isClearable) {
+                            svc.cancelNotification(sbn.key)
+                        }
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "markSmsNotificationRead failed: ${err.message}")
+                }
+            }
+        }
+
+        private fun findReplyAction(n: Notification): Notification.Action? =
+            n.actions.orEmpty().firstOrNull { action ->
+                action.actionIntent != null && !action.remoteInputs.isNullOrEmpty()
+            }
+
+        private fun findMarkReadAction(n: Notification): Notification.Action? =
+            n.actions.orEmpty().firstOrNull { action ->
+                if (action.actionIntent == null || !action.remoteInputs.isNullOrEmpty()) {
+                    return@firstOrNull false
+                }
+                if (action.semanticAction == Notification.Action.SEMANTIC_ACTION_MARK_AS_READ) {
+                    return@firstOrNull true
+                }
+                val title = action.title?.toString()?.trim()?.lowercase().orEmpty()
+                title == "mark as read" ||
+                    title == "mark read" ||
+                    title == "read" ||
+                    title.contains("αναγνωσμ")
+            }
     }
 }

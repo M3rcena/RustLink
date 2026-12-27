@@ -81,6 +81,8 @@ data class PhoneNotification(
     val dismissable: Boolean = true,
     @SerialName("app_icon_png") val appIconPng: String? = null,
     @SerialName("is_locked") val isLocked: Boolean = false,
+    @SerialName("can_reply") val canReply: Boolean = false,
+    @SerialName("can_mark_read") val canMarkRead: Boolean = false,
 )
 
 @Serializable
@@ -101,7 +103,37 @@ data class SmsThread(
     val snippet: String = "",
     @SerialName("timestamp_ms") val timestampMs: Long = 0,
     val unread: Boolean = false,
+    @SerialName("unread_count") val unreadCount: Int = 0,
     val incoming: Boolean = true,
+    @SerialName("avatar_png") val avatarPng: String? = null,
+)
+
+@Serializable
+data class SmsMessage(
+    val id: String,
+    @SerialName("thread_id") val threadId: String,
+    val address: String = "",
+    val body: String = "",
+    @SerialName("timestamp_ms") val timestampMs: Long = 0,
+    val incoming: Boolean = true,
+    @SerialName("is_mms") val isMms: Boolean = false,
+    val status: String = "received",
+    @SerialName("image_b64") val imageB64: String? = null,
+)
+
+@Serializable
+data class SimCardInfo(
+    @SerialName("subscription_id") val subscriptionId: Int,
+    @SerialName("slot_index") val slotIndex: Int = 0,
+    @SerialName("display_name") val displayName: String = "",
+    @SerialName("carrier_name") val carrierName: String = "",
+    val number: String = "",
+)
+
+@Serializable
+data class SmsContact(
+    val name: String,
+    val number: String,
 )
 
 @Serializable

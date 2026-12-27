@@ -271,6 +271,8 @@ mod tests {
             dismissable: true,
             app_icon_png: None,
             is_locked: false,
+            can_reply: false,
+            can_mark_read: false,
         };
         assert_eq!(check_dedup_and_replaces_id(&n1), Some(0));
         record_shown_notification(&n1, 42);

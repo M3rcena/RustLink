@@ -44,6 +44,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -61,6 +62,9 @@ class RustLinkService : Service() {
 
     @Volatile
     private var pairingCompletedInSession: Boolean = false
+
+    @Volatile
+    private var activeSmsThreadId: String? = null
 
     private var mediaController: PhoneMediaController? = null
     private var sessionWakeLock: PowerManager.WakeLock? = null
@@ -108,6 +112,9 @@ class RustLinkService : Service() {
             scope.launch {
                 runCatching {
                     session.sendMessagesSync(PhoneDataReader.readSmsThreads(applicationContext))
+                    activeSmsThreadId?.let { tid ->
+                        session.sendSmsThread(tid, PhoneDataReader.readThreadMessages(applicationContext, tid))
+                    }
                 }
             }
         }
@@ -147,6 +154,9 @@ class RustLinkService : Service() {
         }
         runCatching {
             contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, smsObserver)
+        }
+        runCatching {
+            contentResolver.registerContentObserver(Telephony.MmsSms.CONTENT_URI, true, smsObserver)
         }
 
         val mc = PhoneMediaController(applicationContext) { mediaState ->
@@ -237,6 +247,10 @@ class RustLinkService : Service() {
                             session.sendNotificationSync(RustLinkNotificationService.snapshotActive())
                             session.sendCallsSync(PhoneDataReader.readRecentCalls(applicationContext))
                             session.sendMessagesSync(PhoneDataReader.readSmsThreads(applicationContext))
+                            session.sendSmsMeta(
+                                PhoneDataReader.readContacts(applicationContext),
+                                PhoneDataReader.readSimCards(applicationContext),
+                            )
                             mediaController?.snapshot()?.let { session.sendMediaReport(it) }
                         }
                     }
@@ -459,6 +473,11 @@ class RustLinkService : Service() {
             if (smsThreads.isNotEmpty()) {
                 session.sendMessagesSync(smsThreads)
             }
+            val contacts = PhoneDataReader.readContacts(applicationContext)
+            val sims = PhoneDataReader.readSimCards(applicationContext)
+            if (contacts.isNotEmpty() || sims.isNotEmpty()) {
+                session.sendSmsMeta(contacts, sims)
+            }
             mediaController?.resetArtworkSync()
             mediaController?.start()
             mediaController?.snapshot()?.let { session.sendMediaReport(it) }
@@ -551,6 +570,24 @@ class RustLinkService : Service() {
                 "clear" -> {
                     RustLinkNotificationService.clearAllRemote()
                 }
+
+                "reply" -> {
+                    val obj = runCatching { body.jsonObject }.getOrNull() ?: return
+                    val id = obj["id"]?.jsonPrimitive?.content.orEmpty()
+                    val text = obj["text"]?.jsonPrimitive?.content.orEmpty()
+                    if (id.isNotBlank() && text.isNotBlank()) {
+                        RustLinkNotificationService.replyRemote(id, text)
+                    }
+                }
+
+                "mark_read" -> {
+                    val id = runCatching {
+                        body.jsonObject["id"]?.jsonPrimitive?.content
+                    }.getOrNull()
+                    if (!id.isNullOrBlank()) {
+                        RustLinkNotificationService.markReadRemote(id)
+                    }
+                }
             }
 
             Capabilities.CALLS -> when (action) {
@@ -563,8 +600,78 @@ class RustLinkService : Service() {
 
             Capabilities.SMS -> when (action) {
                 "request" -> {
-                    runCatching {
-                        session.sendMessagesSync(PhoneDataReader.readSmsThreads(applicationContext))
+                    scope.launch {
+                        runCatching {
+                            session.sendMessagesSync(PhoneDataReader.readSmsThreads(applicationContext))
+                            session.sendSmsMeta(
+                                PhoneDataReader.readContacts(applicationContext),
+                                PhoneDataReader.readSimCards(applicationContext),
+                            )
+                        }
+                    }
+                }
+
+                "thread_request" -> {
+                    val threadId = runCatching {
+                        body.jsonObject["thread_id"]?.jsonPrimitive?.content
+                    }.getOrNull()?.trim().orEmpty()
+                    if (threadId.isNotEmpty()) {
+                        activeSmsThreadId = threadId
+                        scope.launch {
+                            runCatching {
+                                val msgs = PhoneDataReader.readThreadMessages(applicationContext, threadId)
+                                session.sendSmsThread(threadId, msgs)
+                            }
+                        }
+                    }
+                }
+
+                "send" -> {
+                    val obj = runCatching { body.jsonObject }.getOrNull() ?: return
+                    val address = obj["address"]?.jsonPrimitive?.content.orEmpty().trim()
+                    val text = obj["body"]?.jsonPrimitive?.content.orEmpty()
+                    val threadId = obj["thread_id"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                    val subId = obj["subscription_id"]?.jsonPrimitive?.intOrNull
+                    if (address.isNotEmpty() && text.isNotBlank()) {
+                        scope.launch {
+                            val result = PhoneDataReader.sendSms(applicationContext, address, text, subId)
+                            runCatching {
+                                session.sendSmsSent(
+                                    ok = result.isSuccess,
+                                    threadId = threadId,
+                                    address = address,
+                                    error = result.exceptionOrNull()?.message,
+                                )
+                            }
+                            if (result.isSuccess) {
+                                delay(700)
+                                runCatching {
+                                    session.sendMessagesSync(PhoneDataReader.readSmsThreads(applicationContext))
+                                    val targetThread = threadId ?: activeSmsThreadId
+                                    if (!targetThread.isNullOrBlank()) {
+                                        session.sendSmsThread(
+                                            targetThread,
+                                            PhoneDataReader.readThreadMessages(applicationContext, targetThread),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                "mark_read" -> {
+                    val threadId = runCatching {
+                        body.jsonObject["thread_id"]?.jsonPrimitive?.content
+                    }.getOrNull()?.trim().orEmpty()
+                    if (threadId.isNotEmpty()) {
+                        scope.launch {
+                            val (addr, contactName) = PhoneDataReader.resolveThreadAddress(
+                                applicationContext,
+                                threadId,
+                            )
+                            RustLinkNotificationService.markSmsNotificationRead(addr, contactName)
+                        }
                     }
                 }
             }

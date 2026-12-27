@@ -76,6 +76,35 @@ object AppGraphics {
         encoded
     }.getOrNull()
 
+    fun encodeBitmapToJpegBase64(
+        source: Bitmap,
+        maxDimPx: Int,
+        quality: Int,
+        maxRawBytes: Int,
+    ): String? = runCatching {
+        val w = source.width.coerceAtLeast(1)
+        val h = source.height.coerceAtLeast(1)
+        val longest = maxOf(w, h)
+        val scaled = if (longest > maxDimPx) {
+            val ratio = maxDimPx.toFloat() / longest.toFloat()
+            val nw = (w * ratio).toInt().coerceAtLeast(1)
+            val nh = (h * ratio).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(source, nw, nh, true)
+        } else {
+            source
+        }
+        val attempts = intArrayOf(quality.coerceIn(50, 92), 68, 52)
+        var encoded: String? = null
+        for (q in attempts) {
+            encoded = bitmapToBase64(scaled, Bitmap.CompressFormat.JPEG, q, maxRawBytes)
+            if (encoded != null) break
+        }
+        if (scaled !== source) {
+            scaled.recycle()
+        }
+        encoded
+    }.getOrNull()
+
     private fun bitmapToBase64(
         bmp: Bitmap,
         format: Bitmap.CompressFormat,

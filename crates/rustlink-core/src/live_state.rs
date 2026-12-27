@@ -4,8 +4,9 @@ use std::time::Instant;
 
 use rustlink_protocol::{
     CallLogEntry, Capability, DeviceId, DeviceTelemetry, MAX_ACTIVE_NOTIFICATIONS,
-    MAX_CALL_LOG_ENTRIES, MAX_SMS_THREADS, MediaPlaybackState, MediaState, PacketPayload,
-    PhoneNotification, SmsThread,
+    MAX_CALL_LOG_ENTRIES, MAX_SMS_CONTACTS, MAX_SMS_SIMS, MAX_SMS_THREAD_MESSAGES, MAX_SMS_THREADS,
+    MediaPlaybackState, MediaState, PacketPayload, PhoneNotification, SimCardInfo, SmsContact,
+    SmsMessage, SmsThread,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -82,8 +83,134 @@ impl<T: Clone + TimestampedRecord, const MAX_ITEMS: usize> PeerListStore<T, MAX_
 /// Thread-safe bounded store of recent call log entries synced from companion phones.
 pub type CallLogStore = PeerListStore<CallLogEntry, MAX_CALL_LOG_ENTRIES>;
 
-/// Thread-safe bounded store of SMS conversation threads synced from companion phones.
-pub type SmsStore = PeerListStore<SmsThread, MAX_SMS_THREADS>;
+#[derive(Debug, Default)]
+struct PeerSmsState {
+    threads: Vec<SmsThread>,
+    messages_by_thread: HashMap<String, Vec<SmsMessage>>,
+    contacts: Vec<SmsContact>,
+    sims: Vec<SimCardInfo>,
+}
+
+/// Thread-safe store of SMS/MMS threads, per-thread message histories,
+/// phone contacts, and available SIM cards synced from connected peers.
+#[derive(Debug, Default, Clone)]
+pub struct SmsStore {
+    inner: Arc<RwLock<HashMap<DeviceId, PeerSmsState>>>,
+}
+
+impl SmsStore {
+    pub fn replace_for_peer(&self, peer: DeviceId, mut threads: Vec<SmsThread>) {
+        threads.sort_by_key(|a| std::cmp::Reverse(a.timestamp_ms));
+        threads.truncate(MAX_SMS_THREADS);
+        if let Ok(mut guard) = self.inner.write() {
+            guard.entry(peer).or_default().threads = threads;
+        }
+    }
+
+    pub fn replace_thread_messages(
+        &self,
+        peer: DeviceId,
+        thread_id: String,
+        mut messages: Vec<SmsMessage>,
+    ) {
+        // Keep chronological (oldest -> newest) order for chat bubbles.
+        messages.sort_by_key(|m| m.timestamp_ms);
+        if messages.len() > MAX_SMS_THREAD_MESSAGES {
+            let drain = messages.len() - MAX_SMS_THREAD_MESSAGES;
+            messages.drain(0..drain);
+        }
+        if let Ok(mut guard) = self.inner.write() {
+            guard
+                .entry(peer)
+                .or_default()
+                .messages_by_thread
+                .insert(thread_id, messages);
+        }
+    }
+
+    pub fn replace_meta(
+        &self,
+        peer: DeviceId,
+        mut contacts: Vec<SmsContact>,
+        mut sims: Vec<SimCardInfo>,
+    ) {
+        contacts.truncate(MAX_SMS_CONTACTS);
+        sims.truncate(MAX_SMS_SIMS);
+        if let Ok(mut guard) = self.inner.write() {
+            let entry = guard.entry(peer).or_default();
+            entry.contacts = contacts;
+            entry.sims = sims;
+        }
+    }
+
+    pub fn mark_thread_read_local(&self, thread_id: &str) {
+        if let Ok(mut guard) = self.inner.write() {
+            for peer_state in guard.values_mut() {
+                for thread in &mut peer_state.threads {
+                    if thread.thread_id == thread_id {
+                        thread.unread = false;
+                        thread.unread_count = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn clear_for_peer(&self, peer: &DeviceId) {
+        if let Ok(mut guard) = self.inner.write() {
+            guard.remove(peer);
+        }
+    }
+
+    pub fn list(&self) -> Vec<SmsThread> {
+        let Ok(guard) = self.inner.read() else {
+            return Vec::new();
+        };
+        let mut all: Vec<SmsThread> = guard
+            .values()
+            .flat_map(|s| s.threads.iter().cloned())
+            .collect();
+        all.sort_by_key(|a| std::cmp::Reverse(a.timestamp_ms));
+        all.truncate(MAX_SMS_THREADS);
+        all
+    }
+
+    pub fn messages_for_thread(&self, thread_id: &str) -> Vec<SmsMessage> {
+        let Ok(guard) = self.inner.read() else {
+            return Vec::new();
+        };
+        for state in guard.values() {
+            if let Some(msgs) = state.messages_by_thread.get(thread_id) {
+                return msgs.clone();
+            }
+        }
+        Vec::new()
+    }
+
+    pub fn contacts(&self) -> Vec<SmsContact> {
+        let Ok(guard) = self.inner.read() else {
+            return Vec::new();
+        };
+        let mut all: Vec<SmsContact> = guard
+            .values()
+            .flat_map(|s| s.contacts.iter().cloned())
+            .collect();
+        all.truncate(MAX_SMS_CONTACTS);
+        all
+    }
+
+    pub fn sims(&self) -> Vec<SimCardInfo> {
+        let Ok(guard) = self.inner.read() else {
+            return Vec::new();
+        };
+        let mut all: Vec<SimCardInfo> = guard
+            .values()
+            .flat_map(|s| s.sims.iter().cloned())
+            .collect();
+        all.truncate(MAX_SMS_SIMS);
+        all
+    }
+}
 
 /// Live notification record tagged with the peer device that originated it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,7 +560,34 @@ struct SmsSyncPayload {
     threads: Vec<SmsThread>,
 }
 
-/// Built-in `rustlink.sms` plugin receiving SMS conversations from phones.
+#[derive(Debug, Deserialize)]
+struct SmsThreadPayload {
+    thread_id: String,
+    messages: Vec<SmsMessage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SmsMetaPayload {
+    #[serde(default)]
+    contacts: Vec<SmsContact>,
+    #[serde(default)]
+    sims: Vec<SimCardInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SmsSentPayload {
+    #[serde(default)]
+    ok: bool,
+    #[serde(default)]
+    thread_id: String,
+    #[serde(default)]
+    address: String,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// Built-in `rustlink.sms` plugin receiving SMS/MMS conversations, thread
+/// histories, contacts, and SIM metadata from companion phones.
 #[derive(Debug, Clone)]
 pub struct MessagesFeature {
     store: SmsStore,
@@ -455,7 +609,7 @@ impl Feature for MessagesFeature {
     }
 
     fn description(&self) -> &'static str {
-        "Real-time SMS inbox thread synchronization"
+        "Real-time SMS/MMS conversation sync, chat history, and remote sending"
     }
 
     fn handle_packet<'a>(
@@ -481,6 +635,63 @@ impl Feature for MessagesFeature {
                         self.capability(),
                         "sync",
                         json!({ "count": count }),
+                    );
+                    Ok(FeatureOutcome::Handled)
+                }
+                "thread" => {
+                    let payload: SmsThreadPayload = decode_body(&self.capability(), body)?;
+                    let thread_id = payload.thread_id.trim().to_owned();
+                    let cleaned: Vec<SmsMessage> = payload
+                        .messages
+                        .into_iter()
+                        .filter_map(SmsMessage::sanitized)
+                        .collect();
+                    let count = cleaned.len();
+                    self.store
+                        .replace_thread_messages(peer, thread_id.clone(), cleaned);
+                    ctx.emit_feature_event(
+                        peer,
+                        self.capability(),
+                        "thread",
+                        json!({ "thread_id": thread_id, "count": count }),
+                    );
+                    Ok(FeatureOutcome::Handled)
+                }
+                "meta" => {
+                    let payload: SmsMetaPayload = decode_body(&self.capability(), body)?;
+                    let contacts: Vec<SmsContact> = payload
+                        .contacts
+                        .into_iter()
+                        .filter_map(SmsContact::sanitized)
+                        .collect();
+                    let sims: Vec<SimCardInfo> = payload
+                        .sims
+                        .into_iter()
+                        .filter_map(SimCardInfo::sanitized)
+                        .collect();
+                    let c_count = contacts.len();
+                    let s_count = sims.len();
+                    self.store.replace_meta(peer, contacts, sims);
+                    ctx.emit_feature_event(
+                        peer,
+                        self.capability(),
+                        "meta",
+                        json!({ "contacts": c_count, "sims": s_count }),
+                    );
+                    Ok(FeatureOutcome::Handled)
+                }
+                "sent" => {
+                    let payload: SmsSentPayload = decode_body(&self.capability(), body)?;
+                    ctx.emit_feature_event(
+                        peer,
+                        self.capability(),
+                        "sent",
+                        json!({
+                            "ok": payload.ok,
+                            "thread_id": payload.thread_id,
+                            "address": payload.address,
+                            "error": payload.error,
+                        }),
                     );
                     Ok(FeatureOutcome::Handled)
                 }

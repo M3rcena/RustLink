@@ -524,11 +524,16 @@
         { label: "Speed 1.0x", body: { command: "set_speed", speed_x100: 100 } },
       ]},
 
-      { group: "Notifications, Calls & SMS", method: "GET", path: "/api/notifications", desc: "Active mirrored phone notifications (with app name, locked flag, and icon PNG)." },
+      { group: "Notifications, Calls & SMS", method: "GET", path: "/api/notifications", desc: "Active mirrored phone notifications (with app name, locked flag, can_reply, can_mark_read, and icon PNG)." },
+      { group: "Notifications, Calls & SMS", method: "POST", path: "/api/notifications/reply", desc: "Send an Android Direct Reply (RemoteInput) to WhatsApp, Messenger, Discord, Viber, or RCS notifications.", body: { id: "paste-notification-id", text: "On my way!" } },
+      { group: "Notifications, Calls & SMS", method: "POST", path: "/api/notifications/mark-read", desc: "Trigger a notification's built-in Mark as Read action on Android.", body: { id: "paste-notification-id" } },
       { group: "Notifications, Calls & SMS", method: "POST", path: "/api/notifications/dismiss", desc: "Dismiss one notification on both Linux and Android.", body: { id: "paste-notification-id" } },
       { group: "Notifications, Calls & SMS", method: "POST", path: "/api/notifications/clear", desc: "Clear all dismissable notifications on Linux and Android.", body: {} },
       { group: "Notifications, Calls & SMS", method: "GET", path: "/api/calls", desc: "Recent incoming, outgoing, and missed call log entries." },
-      { group: "Notifications, Calls & SMS", method: "GET", path: "/api/messages", desc: "Recent SMS inbox conversation threads." },
+      { group: "Notifications, Calls & SMS", method: "GET", path: "/api/messages", desc: "Recent SMS/MMS inbox conversation threads." },
+      { group: "Notifications, Calls & SMS", method: "GET", path: "/api/messages/meta", desc: "Phone contacts and active SIM cards for composing SMS." },
+      { group: "Notifications, Calls & SMS", method: "GET", path: "/api/messages/thread/1", desc: "Load full SMS/MMS chat history for a thread_id." },
+      { group: "Notifications, Calls & SMS", method: "POST", path: "/api/messages/send", desc: "Send an SMS message from the phone (multipart & dual-SIM supported).", body: { address: "+306900000000", body: "Hello from RustLink!" } },
 
       { group: "Raw IPC", method: "POST", path: "/api/ipc", desc: "Send any raw rustlink-ipc IpcRequest JSON directly to rustlinkd.", body: { op: "status" }, presets: [
         { label: "status", body: { op: "status" } },

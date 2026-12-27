@@ -22,7 +22,11 @@ pub use media::{
     MAX_MEDIA_QUEUE_ITEMS, MAX_MEDIA_SESSIONS, MediaControlAction, MediaCustomAction,
     MediaPlaybackState, MediaQueueItem, MediaSessionSummary, MediaState, MediaVolumeState,
 };
-pub use messages::{MAX_SMS_THREADS, SmsThread};
+pub use messages::{
+    MAX_SMS_ATTACHMENT_B64_LEN, MAX_SMS_AVATAR_B64_LEN, MAX_SMS_CONTACTS,
+    MAX_SMS_OUTGOING_BODY_LEN, MAX_SMS_SIMS, MAX_SMS_THREAD_MESSAGES, MAX_SMS_THREADS, SimCardInfo,
+    SmsContact, SmsMessage, SmsSendRequest, SmsThread, extract_otp_code,
+};
 pub use notifications::{MAX_ACTIVE_NOTIFICATIONS, PhoneNotification};
 pub use packet::{Envelope, PacketPayload};
 pub use telemetry::{DeviceTelemetry, PowerSource};
