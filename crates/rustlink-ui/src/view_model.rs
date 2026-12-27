@@ -497,7 +497,7 @@ fn apply_calls(win: &MainWindow, items: &[CallLogEntry], now_ms: u64) {
         })
         .collect();
 
-    let preview_rows: Vec<CallPreviewRow> = all_rows.iter().take(3).cloned().collect();
+    let preview_rows: Vec<CallPreviewRow> = all_rows.iter().take(4).cloned().collect();
     win.set_call_previews(ModelRc::new(VecModel::from(preview_rows)));
     win.set_all_calls(ModelRc::new(VecModel::from(all_rows)));
 }
@@ -512,7 +512,7 @@ fn apply_messages(win: &MainWindow, items: &[SmsThread], now_ms: u64) {
         })
         .collect();
 
-    let preview_rows: Vec<MessagePreviewRow> = all_rows.iter().take(3).cloned().collect();
+    let preview_rows: Vec<MessagePreviewRow> = all_rows.iter().take(4).cloned().collect();
     win.set_message_previews(ModelRc::new(VecModel::from(preview_rows)));
     win.set_all_messages(ModelRc::new(VecModel::from(all_rows)));
 }
