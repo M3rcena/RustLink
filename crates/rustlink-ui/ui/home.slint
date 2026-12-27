@@ -529,14 +529,12 @@ export component HomeView {
                                     height: 72px;
                                     border-radius: 16px;
                                     background: root.has_media_artwork
-                                        ? Theme.bg_card_secondary
+                                        ? transparent
                                         : (root.media_status == "playing"
                                             ? Theme.accent
                                             : Theme.bg_card_secondary);
-                                    border-width: (root.media_status == "playing" && !root.has_media_artwork) ? 0px : 1px;
+                                    border-width: (root.has_media_artwork || root.media_status == "playing") ? 0px : 1px;
                                     border-color: Theme.border_subtle;
-                                    drop-shadow-blur: root.media_status == "playing" ? 16px : 0px;
-                                    drop-shadow-color: root.media_status == "playing" ? Theme.accent_glow : transparent;
                                     clip: true;
 
                                     if root.has_media_artwork: Image {
