@@ -24,7 +24,8 @@ use rustlink_ipc::{
     PeerTelemetryInfo, read_message, write_message,
 };
 use rustlink_protocol::{
-    Capability, DeviceId, DeviceInfo, DiscoveryBeacon, PROTOCOL_VERSION, PacketPayload,
+    Capability, DeviceId, DeviceInfo, DiscoveryBeacon, MediaControlAction, PROTOCOL_VERSION,
+    PacketPayload,
 };
 use rustlink_transport::{
     DiscoveryError, LanDiscovery, PeerEndpoint, PeerSession, TlsServer, TransportError,
@@ -695,7 +696,16 @@ impl DaemonState {
             IpcRequest::ListCalls => IpcResponse::Calls(self.call_log_store.list()),
             IpcRequest::ListMessages => IpcResponse::Messages(self.sms_store.list()),
             IpcRequest::GetPeerMedia => IpcResponse::PeerMedia(self.media_store.latest()),
-            IpcRequest::MediaCommand { command } => self.ipc_media_command(command).await,
+            IpcRequest::MediaCommand { command } => {
+                let action = match command {
+                    BtMediaCommand::Play => MediaControlAction::Play,
+                    BtMediaCommand::Pause => MediaControlAction::Pause,
+                    BtMediaCommand::Next => MediaControlAction::Next,
+                    BtMediaCommand::Previous => MediaControlAction::Previous,
+                };
+                self.ipc_media_control(action).await
+            }
+            IpcRequest::MediaControl { action } => self.ipc_media_control(action).await,
         }
     }
 
@@ -857,16 +867,17 @@ impl DaemonState {
         }
     }
 
-    async fn ipc_media_command(&self, command: BtMediaCommand) -> IpcResponse {
-        let cmd_name = match command {
-            BtMediaCommand::Play => "play",
-            BtMediaCommand::Pause => "pause",
-            BtMediaCommand::Next => "next",
-            BtMediaCommand::Previous => "previous",
+    async fn ipc_media_control(&self, action: MediaControlAction) -> IpcResponse {
+        let bt_fallback = match &action {
+            MediaControlAction::Play => Some(BtMediaCommand::Play),
+            MediaControlAction::Pause => Some(BtMediaCommand::Pause),
+            MediaControlAction::Next => Some(BtMediaCommand::Next),
+            MediaControlAction::Previous => Some(BtMediaCommand::Previous),
+            _ => None,
         };
 
         // Prefer companion MediaSession control (works for phone speaker, earbuds,
-        // and Bluetooth playback), falling back to BlueZ AVRCP when no companion is connected.
+        // and Bluetooth playback, plus seek/volume/mute/speed/sessions/queue/custom actions).
         let trusted_session = {
             let guard = self.sessions.read().await;
             guard
@@ -874,28 +885,30 @@ impl DaemonState {
                 .find(|s| s.trusted.load(Ordering::Acquire))
                 .cloned()
         };
-        if let Some(session) = trusted_session {
+        if let Some(session) = trusted_session
+            && let Ok(body) = serde_json::to_value(&action)
+        {
             let sent = session
                 .tx
                 .send(PacketPayload::Feature {
                     capability: Capability::media(),
                     action: "control".to_owned(),
-                    body: serde_json::json!({ "command": cmd_name }),
+                    body,
                 })
                 .await;
             if sent.is_ok() {
                 return IpcResponse::Ok {
-                    message: format!("sent media command '{cmd_name}' to phone"),
+                    message: format!("sent media control {action:?} to phone"),
                 };
             }
         }
 
-        if let Some(stored) = self.linked_phone.get() {
-            return self.ipc_bt_media(&stored.address, command).await;
+        if let (Some(stored), Some(cmd)) = (self.linked_phone.get(), bt_fallback) {
+            return self.ipc_bt_media(&stored.address, cmd).await;
         }
         error_resp(
             "not_connected",
-            "no linked phone available for media control",
+            "companion app must be connected for this media control action",
         )
     }
 

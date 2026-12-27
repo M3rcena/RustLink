@@ -4,7 +4,8 @@ use rustlink_bluetooth::{BtAdapterInfo, BtAddress, BtDeviceInfo, BtMediaCommand}
 use rustlink_core::{DeviceRecord, FeatureMetadata, LinkEvent, PeerNotification};
 use rustlink_crypto::CertFingerprint;
 use rustlink_protocol::{
-    CallLogEntry, Capability, DeviceId, DeviceTelemetry, DeviceType, MediaState, SmsThread,
+    CallLogEntry, Capability, DeviceId, DeviceTelemetry, DeviceType, MediaControlAction,
+    MediaState, SmsThread,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -138,6 +139,11 @@ pub enum IpcRequest {
     /// with automatic fallback to BlueZ AVRCP.
     MediaCommand {
         command: BtMediaCommand,
+    },
+    /// Sends any rich media control action (seek, volume, mute, speed, session switch,
+    /// custom action, queue jump) to the connected companion phone.
+    MediaControl {
+        action: MediaControlAction,
     },
 }
 

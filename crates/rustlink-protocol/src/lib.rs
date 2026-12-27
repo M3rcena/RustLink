@@ -17,7 +17,11 @@ pub use capability::{Capability, CapabilityError};
 pub use device::{DeviceId, DeviceIdError, DeviceInfo, DeviceType};
 pub use discovery::{BEACON_MAGIC, DiscoveryBeacon, MAX_BEACON_SIZE};
 pub use frame::{FRAME_HEADER_LEN, FrameError, MAX_FRAME_SIZE, decode_frame, encode_frame};
-pub use media::{MediaPlaybackState, MediaState};
+pub use media::{
+    MAX_MEDIA_ACTION_ICON_B64_LEN, MAX_MEDIA_ARTWORK_B64_LEN, MAX_MEDIA_CUSTOM_ACTIONS,
+    MAX_MEDIA_QUEUE_ITEMS, MAX_MEDIA_SESSIONS, MediaControlAction, MediaCustomAction,
+    MediaPlaybackState, MediaQueueItem, MediaSessionSummary, MediaState, MediaVolumeState,
+};
 pub use messages::{MAX_SMS_THREADS, SmsThread};
 pub use notifications::{MAX_ACTIVE_NOTIFICATIONS, PhoneNotification};
 pub use packet::{Envelope, PacketPayload};

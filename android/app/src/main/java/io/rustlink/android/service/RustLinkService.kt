@@ -546,11 +546,8 @@ class RustLinkService : Service() {
                 }
 
                 "control" -> {
-                    val cmd = runCatching {
-                        body.jsonObject["command"]?.jsonPrimitive?.content
-                    }.getOrNull()
-                    if (!cmd.isNullOrBlank()) {
-                        mediaController?.handleControl(cmd)
+                    runCatching { body.jsonObject }.getOrNull()?.let { obj ->
+                        mediaController?.handleControl(obj)
                     }
                 }
             }

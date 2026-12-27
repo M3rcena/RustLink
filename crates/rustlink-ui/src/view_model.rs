@@ -25,6 +25,7 @@ thread_local! {
 pub(crate) struct MediaClockAnchor {
     pub(crate) base_position_ms: u64,
     pub(crate) duration_ms: u64,
+    pub(crate) speed_x100: u16,
     pub(crate) anchored_at: Instant,
     pub(crate) playing: bool,
 }
@@ -34,6 +35,7 @@ impl Default for MediaClockAnchor {
         Self {
             base_position_ms: 0,
             duration_ms: 0,
+            speed_x100: 100,
             anchored_at: Instant::now(),
             playing: false,
         }
@@ -466,9 +468,11 @@ fn apply_companion_media(
         cached_slint_image(&key, b64)
     });
     let is_playing = status == "playing";
+    let speed_x100 = pm.playback_speed_x100.clamp(25, 400);
     let live_pos = if is_playing && pm.timestamp_ms > 0 && now_ms > pm.timestamp_ms {
         let delta = now_ms.saturating_sub(pm.timestamp_ms);
-        let advanced = pm.position_ms.saturating_add(delta);
+        let scaled_delta = delta.saturating_mul(u64::from(speed_x100)) / 100;
+        let advanced = pm.position_ms.saturating_add(scaled_delta);
         if pm.duration_ms > 0 {
             advanced.min(pm.duration_ms)
         } else {
@@ -482,6 +486,7 @@ fn apply_companion_media(
         *anchor = MediaClockAnchor {
             base_position_ms: live_pos,
             duration_ms: pm.duration_ms,
+            speed_x100,
             anchored_at: Instant::now(),
             playing: is_playing,
         };

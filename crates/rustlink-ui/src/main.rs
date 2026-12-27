@@ -405,9 +405,10 @@ fn run_main_window(
             return;
         }
         let elapsed_ms = u64::try_from(anchor.anchored_at.elapsed().as_millis()).unwrap_or(0);
+        let scaled_elapsed = elapsed_ms.saturating_mul(u64::from(anchor.speed_x100)) / 100;
         let current_ms = anchor
             .base_position_ms
-            .saturating_add(elapsed_ms)
+            .saturating_add(scaled_elapsed)
             .min(anchor.duration_ms);
         let ratio = progress_ratio(current_ms, anchor.duration_ms);
         if let Some(w) = timer_weak.upgrade() {

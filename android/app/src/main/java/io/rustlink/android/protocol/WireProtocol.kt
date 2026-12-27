@@ -105,7 +105,39 @@ data class SmsThread(
 )
 
 @Serializable
+data class MediaVolumeState(
+    val level: Int = 0,
+    val max: Int = 0,
+    val muted: Boolean = false,
+)
+
+@Serializable
+data class MediaSessionSummary(
+    @SerialName("session_id") val sessionId: String,
+    @SerialName("app_name") val appName: String = "",
+    val status: String = "idle",
+    val title: String = "",
+    val artist: String = "",
+    val active: Boolean = false,
+)
+
+@Serializable
+data class MediaCustomAction(
+    @SerialName("action_id") val actionId: String,
+    val label: String = "",
+    @SerialName("icon_png") val iconPng: String? = null,
+)
+
+@Serializable
+data class MediaQueueItem(
+    @SerialName("queue_id") val queueId: Long,
+    val title: String = "",
+    val artist: String = "",
+)
+
+@Serializable
 data class MediaState(
+    @SerialName("session_id") val sessionId: String = "",
     val status: String = "idle",
     val title: String = "",
     val artist: String = "",
@@ -113,6 +145,15 @@ data class MediaState(
     @SerialName("app_name") val appName: String = "",
     @SerialName("position_ms") val positionMs: Long = 0,
     @SerialName("duration_ms") val durationMs: Long = 0,
+    @SerialName("playback_speed_x100") val playbackSpeedX100: Int = 100,
+    @SerialName("can_seek") val canSeek: Boolean = false,
+    @SerialName("can_skip_next") val canSkipNext: Boolean = false,
+    @SerialName("can_skip_prev") val canSkipPrev: Boolean = false,
+    @SerialName("output_device") val outputDevice: String = "",
+    val volume: MediaVolumeState? = null,
+    val sessions: List<MediaSessionSummary> = emptyList(),
+    @SerialName("custom_actions") val customActions: List<MediaCustomAction> = emptyList(),
+    val queue: List<MediaQueueItem> = emptyList(),
     @SerialName("timestamp_ms") val timestampMs: Long = System.currentTimeMillis(),
     @SerialName("artwork_png") val artworkPng: String? = null,
 )

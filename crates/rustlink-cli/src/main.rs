@@ -76,6 +76,8 @@ enum Command {
     PeerTelemetry,
     /// List active mirrored phone notifications.
     Notifications,
+    /// Show full live phone media state (track, speed, volume, output, sessions, actions, queue).
+    Media,
     /// Manage Bluetooth connections, scanning, live telemetry, and RFCOMM links.
     Bt {
         #[command(subcommand)]
@@ -257,6 +259,7 @@ fn command_to_request(cmd: Command) -> Result<IpcRequest, String> {
         Command::HostTelemetry => IpcRequest::GetHostTelemetry,
         Command::PeerTelemetry => IpcRequest::GetPeerTelemetry,
         Command::Notifications => IpcRequest::ListNotifications,
+        Command::Media => IpcRequest::GetPeerMedia,
         Command::Bt { action } => match action {
             BtCommand::Status => IpcRequest::BtStatus,
             BtCommand::Devices => IpcRequest::BtDevices,
@@ -372,16 +375,7 @@ fn render_response(response: &IpcResponse, identity_only: bool) -> Result<(), St
         IpcResponse::Notifications(list) => render_notifications(list),
         IpcResponse::Calls(list) => render_calls(list),
         IpcResponse::Messages(list) => render_messages(list),
-        IpcResponse::PeerMedia(media) => match media {
-            Some(m) if m.is_active() => write_stdout(&format!(
-                "[{}] {} — {} ({})",
-                m.status.as_str(),
-                m.title,
-                m.artist,
-                m.app_name
-            )),
-            _ => write_stdout("No active phone media."),
-        },
+        IpcResponse::PeerMedia(media) => render_peer_media(media.as_ref()),
         IpcResponse::Ok { message } => write_stdout(message),
         IpcResponse::Subscribed => write_stdout("Subscribed to live events."),
         IpcResponse::Event(ev) => write_stdout(&format_event(ev)),
@@ -426,6 +420,79 @@ fn render_messages(list: &[rustlink_protocol::SmsThread]) -> Result<(), String> 
     let mut out = String::new();
     for m in list {
         let _ = writeln!(out, "{} — {}", m.contact_name, m.snippet);
+    }
+    write_stdout(out.trim_end())
+}
+
+fn render_peer_media(media: Option<&rustlink_protocol::MediaState>) -> Result<(), String> {
+    let Some(m) = media else {
+        return write_stdout("No active phone media.");
+    };
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "State:    {} ({:.2}x)",
+        m.status.as_str(),
+        f64::from(m.playback_speed_x100) / 100.0
+    );
+    if !m.title.is_empty() {
+        let _ = writeln!(out, "Title:    {}", m.title);
+    }
+    if !m.artist.is_empty() {
+        let _ = writeln!(out, "Artist:   {}", m.artist);
+    }
+    if !m.album.is_empty() {
+        let _ = writeln!(out, "Album:    {}", m.album);
+    }
+    if !m.app_name.is_empty() {
+        let _ = writeln!(out, "App:      {} ({})", m.app_name, m.session_id);
+    }
+    if m.duration_ms > 0 {
+        let _ = writeln!(out, "Progress: {} ms / {} ms", m.position_ms, m.duration_ms);
+    }
+    if !m.output_device.is_empty() {
+        let _ = writeln!(out, "Output:   {}", m.output_device);
+    }
+    if let Some(v) = m.volume {
+        let _ = writeln!(
+            out,
+            "Volume:   {}/{} ({}%{})",
+            v.level,
+            v.max,
+            v.percent(),
+            if v.muted { ", muted" } else { "" }
+        );
+    }
+    let _ = writeln!(
+        out,
+        "Artwork:  {}",
+        m.artwork_png
+            .as_ref()
+            .map_or_else(|| "none".to_owned(), |s| format!("{} b64 bytes", s.len()))
+    );
+    if !m.sessions.is_empty() {
+        let _ = writeln!(out, "Sessions ({}):", m.sessions.len());
+        for s in &m.sessions {
+            let mark = if s.active { "*" } else { " " };
+            let _ = writeln!(
+                out,
+                "  {mark} [{}] {} — {} ({})",
+                s.status.as_str(),
+                s.app_name,
+                s.title,
+                s.session_id
+            );
+        }
+    }
+    if !m.custom_actions.is_empty() {
+        let labels: Vec<&str> = m.custom_actions.iter().map(|a| a.label.as_str()).collect();
+        let _ = writeln!(out, "Actions:  {}", labels.join(", "));
+    }
+    if !m.queue.is_empty() {
+        let _ = writeln!(out, "Queue ({} upcoming):", m.queue.len());
+        for q in m.queue.iter().take(5) {
+            let _ = writeln!(out, "  - [{}] {} — {}", q.queue_id, q.title, q.artist);
+        }
     }
     write_stdout(out.trim_end())
 }
