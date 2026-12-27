@@ -1,3 +1,5 @@
+mod dev_api;
+
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::net::SocketAddr;
@@ -78,6 +80,12 @@ enum Command {
     Notifications,
     /// Show full live phone media state (track, speed, volume, output, sessions, actions, queue).
     Media,
+    /// Launch a localhost HTTP + SSE Dev API and interactive web JSON playground.
+    DevApi {
+        /// Localhost TCP port to bind on 127.0.0.1.
+        #[arg(short, long, default_value_t = 8765)]
+        port: u16,
+    },
     /// Manage Bluetooth connections, scanning, live telemetry, and RFCOMM links.
     Bt {
         #[command(subcommand)]
@@ -161,6 +169,10 @@ async fn run(cli: Cli) -> Result<(), String> {
                 .socket_path
         }
     };
+
+    if let Command::DevApi { port } = cli.command {
+        return dev_api::serve(&socket_path, port).await;
+    }
 
     let mut client = IpcClient::connect(&socket_path).await.map_err(|err| {
         format!(
@@ -277,7 +289,7 @@ fn command_to_request(cmd: Command) -> Result<IpcRequest, String> {
             },
             BtCommand::Scan { .. } => unreachable!("handled above"),
         },
-        Command::Watch => unreachable!("handled above"),
+        Command::Watch | Command::DevApi { .. } => unreachable!("handled above"),
     };
     Ok(req)
 }

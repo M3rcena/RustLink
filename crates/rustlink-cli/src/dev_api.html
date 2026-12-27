@@ -1,0 +1,751 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RustLink Dev API Explorer</title>
+  <style>
+    :root {
+      --bg: #0b0c10;
+      --sidebar: #111216;
+      --card: #16171c;
+      --card-2: #1c1e24;
+      --hover: #22252e;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.16);
+      --get: #10b981;
+      --post: #3b82f6;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+    }
+    .app {
+      display: grid;
+      grid-template-columns: 290px 1fr 370px;
+      grid-template-rows: 58px 1fr;
+      height: 100vh;
+    }
+    header {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px;
+      background: var(--sidebar);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      letter-spacing: 0.4px;
+      font-size: 15px;
+    }
+    .brand-badge {
+      background: var(--accent);
+      color: #fff;
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-weight: 700;
+    }
+    .header-status {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+    }
+    .dot.ok { background: var(--get); }
+    .dot.err { background: var(--err); }
+
+    aside.endpoints {
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
+      padding: 14px 12px;
+    }
+    .group-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      color: var(--muted);
+      margin: 14px 8px 6px;
+    }
+    .group-title:first-child { margin-top: 2px; }
+    .ep-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text);
+      text-align: left;
+      cursor: pointer;
+      font-size: 12.5px;
+      margin-bottom: 3px;
+    }
+    .ep-btn:hover { background: var(--hover); }
+    .ep-btn.active {
+      background: var(--accent-soft);
+      border-color: rgba(37, 99, 235, 0.45);
+    }
+    .method {
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 800;
+      padding: 2px 6px;
+      border-radius: 5px;
+      min-width: 40px;
+      text-align: center;
+    }
+    .method.GET { background: rgba(16, 185, 129, 0.16); color: var(--get); }
+    .method.POST { background: rgba(59, 130, 246, 0.18); color: #60a5fa; }
+    .ep-path {
+      font-family: var(--mono);
+      font-size: 12px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    main {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      padding: 18px 20px;
+      gap: 14px;
+    }
+    .req-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .req-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .req-url {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1;
+      min-width: 240px;
+    }
+    .url-input {
+      flex: 1;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 12px;
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 13px;
+    }
+    .btn {
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      color: var(--text);
+      padding: 8px 13px;
+      border-radius: 10px;
+      font-weight: 700;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .btn:hover { background: var(--hover); }
+    .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn.primary:hover { filter: brightness(1.08); }
+    .btn.active {
+      border-color: var(--get);
+      color: var(--get);
+    }
+    .desc {
+      color: var(--muted);
+      font-size: 12.5px;
+      margin: 0;
+    }
+    .presets {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .chip {
+      font-size: 11.5px;
+      padding: 4px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card-2);
+      color: var(--text);
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .chip:hover { border-color: var(--accent); color: #93c5fd; }
+    textarea.body-input {
+      width: 100%;
+      min-height: 88px;
+      resize: vertical;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 12.5px;
+    }
+
+    .resp-card {
+      flex: 1;
+      min-height: 0;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .resp-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .resp-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .status-code {
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-weight: 800;
+    }
+    .status-code.s2 { background: rgba(16, 185, 129, 0.16); color: var(--get); }
+    .status-code.s4 { background: rgba(245, 158, 11, 0.16); color: var(--warn); }
+    .status-code.s5 { background: rgba(239, 68, 68, 0.16); color: var(--err); }
+    .media-preview {
+      display: none;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--card-2);
+    }
+    .media-preview img {
+      width: 52px;
+      height: 52px;
+      border-radius: 10px;
+      object-fit: cover;
+    }
+    pre.json-out {
+      margin: 0;
+      padding: 14px;
+      flex: 1;
+      overflow: auto;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .jk { color: #93c5fd; }
+    .js { color: #86efac; }
+    .jn { color: #fbbf24; }
+    .jb { color: #c084fc; }
+    .jl { color: #94a3b8; }
+
+    aside.events {
+      background: var(--sidebar);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .events-head {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .events-title {
+      font-weight: 800;
+      font-size: 13.5px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .events-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .ev-item {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 10px;
+      cursor: pointer;
+    }
+    .ev-item:hover { border-color: var(--accent); }
+    .ev-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      margin-bottom: 4px;
+    }
+    .ev-tag {
+      font-family: var(--mono);
+      font-weight: 800;
+      color: #60a5fa;
+    }
+    .ev-time { color: var(--muted); font-family: var(--mono); }
+    .ev-preview {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    label.toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+    @media (max-width: 1120px) {
+      .app { grid-template-columns: 240px 1fr; }
+      aside.events { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="brand">
+        <span>RUSTLINK</span>
+        <span class="brand-badge">DEV API</span>
+      </div>
+      <div class="header-status">
+        <span class="pill"><span id="daemonDot" class="dot"></span><span id="daemonLabel">Checking daemon...</span></span>
+        <span class="pill" id="phonePill">No linked phone</span>
+      </div>
+    </header>
+
+    <aside class="endpoints" id="endpointList"></aside>
+
+    <main>
+      <div class="req-card">
+        <div class="req-head">
+          <div class="req-url">
+            <span id="reqMethod" class="method GET">GET</span>
+            <input id="reqPath" class="url-input" type="text" value="/api/snapshot" />
+          </div>
+          <button id="sendBtn" class="btn primary">Send</button>
+          <button id="pollBtn" class="btn">Auto-Poll: Off</button>
+          <button id="curlBtn" class="btn">Copy cURL</button>
+        </div>
+        <p id="reqDesc" class="desc"></p>
+        <div id="presetRow" class="presets"></div>
+        <textarea id="reqBody" class="body-input" style="display:none" spellcheck="false"></textarea>
+      </div>
+
+      <div class="resp-card">
+        <div class="resp-bar">
+          <div class="resp-meta">
+            <span id="respStatus" class="status-code s2">READY</span>
+            <span id="respLatency">0 ms</span>
+            <span id="respSize">0 B</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:10px;">
+            <label class="toggle">
+              <input id="trimB64" type="checkbox" checked />
+              Truncate base64 images
+            </label>
+            <button id="copyJsonBtn" class="btn">Copy JSON</button>
+          </div>
+        </div>
+        <div id="mediaPreview" class="media-preview">
+          <img id="mediaArtImg" alt="artwork" />
+          <div id="mediaPreviewText" style="font-size:12.5px; color:var(--muted);"></div>
+        </div>
+        <pre id="jsonOut" class="json-out">Select an endpoint on the left or click Send.</pre>
+      </div>
+    </main>
+
+    <aside class="events">
+      <div class="events-head">
+        <div class="events-title">
+          <span id="sseDot" class="dot"></span>
+          <span>Live Events (SSE)</span>
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button id="ssePauseBtn" class="btn" style="padding:5px 9px; font-size:11.5px;">Pause</button>
+          <button id="sseClearBtn" class="btn" style="padding:5px 9px; font-size:11.5px;">Clear</button>
+        </div>
+      </div>
+      <div id="eventsList" class="events-list"></div>
+    </aside>
+  </div>
+
+  <script>
+    const ENDPOINTS = [
+      { group: "Overview", method: "GET", path: "/api/snapshot", desc: "Full daemon + Bluetooth + phone telemetry + media + notifications + calls + SMS snapshot in one JSON call." },
+      { group: "Overview", method: "GET", path: "/api/status", desc: "Local rustlinkd status, identity fingerprint, TCP/UDP ports, and active plugins." },
+      { group: "Overview", method: "GET", path: "/api/devices", desc: "Known, discovered, connected, and paired RustLink peer devices." },
+
+      { group: "Bluetooth (BlueZ)", method: "GET", path: "/api/bt/status", desc: "Local BlueZ adapter MAC, alias, power/discovery state, and RFCOMM SDP UUID." },
+      { group: "Bluetooth (BlueZ)", method: "GET", path: "/api/bt/devices", desc: "All Bluetooth devices visible to BlueZ with live RSSI, battery, decoded profiles, and AVRCP media." },
+      { group: "Bluetooth (BlueZ)", method: "GET", path: "/api/bt/linked", desc: "Currently linked phone record combined with live BlueZ device properties." },
+      { group: "Bluetooth (BlueZ)", method: "GET", path: "/api/bt/device/B8:EA:98:06:47:19", desc: "Inspect full live BlueZ telemetry for one Bluetooth MAC address.", usesMac: true },
+      { group: "Bluetooth (BlueZ)", method: "POST", path: "/api/bt/scan", desc: "Start or stop BlueZ Bluetooth discovery.", body: { enabled: true }, presets: [
+        { label: "Start scan", body: { enabled: true } },
+        { label: "Stop scan", body: { enabled: false } },
+      ]},
+      { group: "Bluetooth (BlueZ)", method: "POST", path: "/api/bt/connect", desc: "Connect standard BlueZ profiles to a MAC address.", body: { address: "B8:EA:98:06:47:19" }, usesMac: true },
+      { group: "Bluetooth (BlueZ)", method: "POST", path: "/api/bt/disconnect", desc: "Disconnect a Bluetooth device via BlueZ.", body: { address: "B8:EA:98:06:47:19" }, usesMac: true },
+      { group: "Bluetooth (BlueZ)", method: "POST", path: "/api/bt/pair", desc: "Pair and trust a Bluetooth device via BlueZ.", body: { address: "B8:EA:98:06:47:19" }, usesMac: true },
+      { group: "Bluetooth (BlueZ)", method: "POST", path: "/api/bt/link", desc: "Link a Bluetooth phone as RustLink's active phone.", body: { address: "B8:EA:98:06:47:19" }, usesMac: true },
+      { group: "Bluetooth (BlueZ)", method: "POST", path: "/api/bt/unlink", desc: "Unlink the active phone from RustLink.", body: {} },
+
+      { group: "Telemetry", method: "GET", path: "/api/telemetry/phone", desc: "Exact 1% battery, charging state, power source, Android OS, and model from companion app." },
+      { group: "Telemetry", method: "GET", path: "/api/telemetry/host", desc: "Local Linux laptop/PC battery, OS, model, and RAM telemetry shared with mobile." },
+
+      { group: "Media", method: "GET", path: "/api/media", desc: "Full rich Android MediaSession state: track, position/duration, speed, volume, output device, sessions, custom actions, queue, and artwork." },
+      { group: "Media", method: "POST", path: "/api/media/control", desc: "Send any MediaControlAction JSON to the connected phone.", body: { command: "play" }, presets: [
+        { label: "Play", body: { command: "play" } },
+        { label: "Pause", body: { command: "pause" } },
+        { label: "Next", body: { command: "next" } },
+        { label: "Previous", body: { command: "previous" } },
+        { label: "Seek +10s", body: { command: "seek_by", delta_ms: 10000 } },
+        { label: "Seek -10s", body: { command: "seek_by", delta_ms: -10000 } },
+        { label: "Seek 0:30", body: { command: "seek_to", position_ms: 30000 } },
+        { label: "Vol 8", body: { command: "set_volume", level: 8 } },
+        { label: "Toggle Mute", body: { command: "toggle_mute" } },
+        { label: "Speed 1.5x", body: { command: "set_speed", speed_x100: 150 } },
+        { label: "Speed 1.0x", body: { command: "set_speed", speed_x100: 100 } },
+      ]},
+
+      { group: "Notifications, Calls & SMS", method: "GET", path: "/api/notifications", desc: "Active mirrored phone notifications (with app name, locked flag, and icon PNG)." },
+      { group: "Notifications, Calls & SMS", method: "POST", path: "/api/notifications/dismiss", desc: "Dismiss one notification on both Linux and Android.", body: { id: "paste-notification-id" } },
+      { group: "Notifications, Calls & SMS", method: "POST", path: "/api/notifications/clear", desc: "Clear all dismissable notifications on Linux and Android.", body: {} },
+      { group: "Notifications, Calls & SMS", method: "GET", path: "/api/calls", desc: "Recent incoming, outgoing, and missed call log entries." },
+      { group: "Notifications, Calls & SMS", method: "GET", path: "/api/messages", desc: "Recent SMS inbox conversation threads." },
+
+      { group: "Raw IPC", method: "POST", path: "/api/ipc", desc: "Send any raw rustlink-ipc IpcRequest JSON directly to rustlinkd.", body: { op: "status" }, presets: [
+        { label: "status", body: { op: "status" } },
+        { label: "bt_devices", body: { op: "bt_devices" } },
+        { label: "get_peer_media", body: { op: "get_peer_media" } },
+        { label: "list_notifications", body: { op: "list_notifications" } },
+      ]},
+    ];
+
+    let activeEp = ENDPOINTS[0];
+    let linkedMac = "";
+    let lastRawJson = null;
+    let pollTimer = null;
+    let ssePaused = false;
+
+    const $ = (id) => document.getElementById(id);
+
+    function renderSidebar() {
+      const container = $("endpointList");
+      container.innerHTML = "";
+      let currentGroup = "";
+      ENDPOINTS.forEach((ep, idx) => {
+        if (ep.group !== currentGroup) {
+          currentGroup = ep.group;
+          const h = document.createElement("div");
+          h.className = "group-title";
+          h.textContent = currentGroup;
+          container.appendChild(h);
+        }
+        const btn = document.createElement("button");
+        btn.className = "ep-btn" + (ep === activeEp ? " active" : "");
+        btn.innerHTML = `<span class="method ${ep.method}">${ep.method}</span><span class="ep-path">${ep.path}</span>`;
+        btn.onclick = () => selectEndpoint(idx, true);
+        container.appendChild(btn);
+      });
+    }
+
+    function selectEndpoint(idx, autoRun) {
+      activeEp = ENDPOINTS[idx];
+      $("reqMethod").textContent = activeEp.method;
+      $("reqMethod").className = "method " + activeEp.method;
+      let path = activeEp.path;
+      if (activeEp.usesMac && linkedMac && path.includes("/api/bt/device/")) {
+        path = "/api/bt/device/" + linkedMac;
+      }
+      $("reqPath").value = path;
+      $("reqDesc").textContent = activeEp.desc;
+
+      const bodyEl = $("reqBody");
+      if (activeEp.method === "POST") {
+        let b = structuredClone(activeEp.body || {});
+        if (activeEp.usesMac && linkedMac && "address" in b) {
+          b.address = linkedMac;
+        }
+        bodyEl.style.display = "block";
+        bodyEl.value = JSON.stringify(b, null, 2);
+      } else {
+        bodyEl.style.display = "none";
+        bodyEl.value = "";
+      }
+
+      const presetRow = $("presetRow");
+      presetRow.innerHTML = "";
+      (activeEp.presets || []).forEach((p) => {
+        const chip = document.createElement("button");
+        chip.className = "chip";
+        chip.textContent = p.label;
+        chip.onclick = () => {
+          $("reqBody").value = JSON.stringify(p.body, null, 2);
+          sendRequest();
+        };
+        presetRow.appendChild(chip);
+      });
+
+      renderSidebar();
+      if (autoRun && activeEp.method === "GET") {
+        sendRequest();
+      }
+    }
+
+    function sanitizeForDisplay(obj) {
+      if (!$("trimB64").checked) return obj;
+      return JSON.parse(JSON.stringify(obj, (k, v) => {
+        if (typeof v === "string" && (k.endsWith("_png") || v.length > 500)) {
+          return `${v.slice(0, 48)}... (${v.length} chars base64)`;
+        }
+        return v;
+      }));
+    }
+
+    function highlightJson(obj) {
+      const str = JSON.stringify(obj, null, 2)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+      return str.replace(
+        /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,
+        (m) => {
+          let cls = "jn";
+          if (/^"/.test(m)) cls = /:$/.test(m) ? "jk" : "js";
+          else if (/true|false/.test(m)) cls = "jb";
+          else if (/null/.test(m)) cls = "jl";
+          return `<span class="${cls}">${m}</span>`;
+        }
+      );
+    }
+
+    function updateMediaPreview(raw) {
+      const media = raw?.data?.artwork_png ? raw.data : raw?.peer_media?.artwork_png ? raw.peer_media : null;
+      const box = $("mediaPreview");
+      if (media && media.artwork_png) {
+        $("mediaArtImg").src = "data:image/png;base64," + media.artwork_png;
+        $("mediaPreviewText").textContent =
+          `Artwork preview · ${media.title || "Untitled"} — ${media.artist || media.app_name || ""} (${media.artwork_png.length} b64 chars)`;
+        box.style.display = "flex";
+      } else {
+        box.style.display = "none";
+      }
+    }
+
+    function renderResponse() {
+      if (lastRawJson === null) return;
+      updateMediaPreview(lastRawJson);
+      $("jsonOut").innerHTML = highlightJson(sanitizeForDisplay(lastRawJson));
+    }
+
+    async function sendRequest() {
+      const method = activeEp.method;
+      const path = $("reqPath").value.trim();
+      const opts = { method, headers: {} };
+      if (method === "POST") {
+        opts.headers["Content-Type"] = "application/json";
+        opts.body = $("reqBody").value.trim() || "{}";
+      }
+
+      const t0 = performance.now();
+      try {
+        const res = await fetch(path, opts);
+        const text = await res.text();
+        const ms = Math.round(performance.now() - t0);
+        const st = $("respStatus");
+        st.textContent = `${res.status} ${res.statusText}`;
+        st.className = "status-code " + (res.status < 300 ? "s2" : res.status < 500 ? "s4" : "s5");
+        $("respLatency").textContent = `${ms} ms`;
+        $("respSize").textContent = text.length > 1024 ? `${(text.length / 1024).toFixed(1)} KiB` : `${text.length} B`;
+        try {
+          lastRawJson = JSON.parse(text);
+          renderResponse();
+        } catch {
+          lastRawJson = null;
+          $("mediaPreview").style.display = "none";
+          $("jsonOut").textContent = text;
+        }
+      } catch (err) {
+        $("respStatus").textContent = "NET ERR";
+        $("respStatus").className = "status-code s5";
+        $("jsonOut").textContent = String(err);
+      }
+    }
+
+    async function refreshHeaderStatus() {
+      try {
+        const [stRes, linkedRes] = await Promise.all([
+          fetch("/api/status").then((r) => r.json()),
+          fetch("/api/bt/linked").then((r) => r.json()),
+        ]);
+        if (stRes?.data) {
+          $("daemonDot").className = "dot ok";
+          $("daemonLabel").textContent = `${stRes.data.device_name} · ${stRes.data.connected_peers} peer(s)`;
+        } else {
+          $("daemonDot").className = "dot err";
+          $("daemonLabel").textContent = stRes?.error || "Daemon offline";
+        }
+        const lp = linkedRes?.data;
+        if (lp && lp.address) {
+          linkedMac = lp.address;
+          const batt = lp.live?.battery_percent != null ? ` · ${lp.live.battery_percent}%` : "";
+          $("phonePill").textContent = `${lp.name} (${lp.address})${batt}`;
+        } else {
+          $("phonePill").textContent = "No linked phone";
+        }
+      } catch {
+        $("daemonDot").className = "dot err";
+        $("daemonLabel").textContent = "Dev API unreachable";
+      }
+    }
+
+    function connectEvents() {
+      const es = new EventSource("/api/events");
+      es.onopen = () => { $("sseDot").className = "dot ok"; };
+      es.onerror = () => { $("sseDot").className = "dot err"; };
+      es.onmessage = (msg) => {
+        if (ssePaused) return;
+        let parsed = null;
+        try { parsed = JSON.parse(msg.data); } catch { return; }
+        const type = parsed.event || "event";
+        const item = document.createElement("div");
+        item.className = "ev-item";
+        const now = new Date().toLocaleTimeString();
+        const preview = JSON.stringify(parsed).slice(0, 110);
+        item.innerHTML = `<div class="ev-top"><span class="ev-tag">${type}</span><span class="ev-time">${now}</span></div><div class="ev-preview">${preview.replace(/</g, "&lt;")}</div>`;
+        item.onclick = () => {
+          lastRawJson = parsed;
+          $("respStatus").textContent = "SSE EVENT";
+          $("respStatus").className = "status-code s2";
+          renderResponse();
+        };
+        const list = $("eventsList");
+        list.prepend(item);
+        while (list.children.length > 80) list.removeChild(list.lastChild);
+      };
+    }
+
+    $("sendBtn").onclick = sendRequest;
+    $("trimB64").onchange = renderResponse;
+    $("copyJsonBtn").onclick = () => {
+      if (lastRawJson !== null) {
+        navigator.clipboard?.writeText(JSON.stringify(lastRawJson, null, 2));
+      }
+    };
+    $("curlBtn").onclick = () => {
+      const url = location.origin + $("reqPath").value.trim();
+      let cmd = `curl -s ${url}`;
+      if (activeEp.method === "POST") {
+        const body = ($("reqBody").value.trim() || "{}").replace(/\s+/g, " ");
+        cmd = `curl -s -X POST ${url} -H 'Content-Type: application/json' -d '${body}'`;
+      }
+      navigator.clipboard?.writeText(cmd);
+    };
+    $("pollBtn").onclick = () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+        $("pollBtn").textContent = "Auto-Poll: Off";
+        $("pollBtn").classList.remove("active");
+      } else {
+        pollTimer = setInterval(sendRequest, 2000);
+        $("pollBtn").textContent = "Auto-Poll: 2s";
+        $("pollBtn").classList.add("active");
+      }
+    };
+    $("ssePauseBtn").onclick = () => {
+      ssePaused = !ssePaused;
+      $("ssePauseBtn").textContent = ssePaused ? "Resume" : "Pause";
+    };
+    $("sseClearBtn").onclick = () => { $("eventsList").innerHTML = ""; };
+    document.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") sendRequest();
+    });
+
+    selectEndpoint(0, false);
+    refreshHeaderStatus().then(() => selectEndpoint(0, true));
+    setInterval(refreshHeaderStatus, 5000);
+    connectEvents();
+  </script>
+</body>
+</html>
