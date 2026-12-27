@@ -428,6 +428,7 @@ class RustLinkService : Service() {
             if (smsThreads.isNotEmpty()) {
                 session.sendMessagesSync(smsThreads)
             }
+            mediaController?.resetArtworkSync()
             mediaController?.start()
             mediaController?.snapshot()?.let { session.sendMediaReport(it) }
         }

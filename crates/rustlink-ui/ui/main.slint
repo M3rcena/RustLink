@@ -4,6 +4,9 @@ import {
     CallPreviewRow,
     EventRow,
     FeatureRow,
+    MediaCustomActionRow,
+    MediaQueueRow,
+    MediaSessionRow,
     MessagePreviewRow,
     NotificationRow,
     Theme,
@@ -27,6 +30,9 @@ export {
     CallPreviewRow,
     EventRow,
     FeatureRow,
+    MediaCustomActionRow,
+    MediaQueueRow,
+    MediaSessionRow,
     MessagePreviewRow,
     NotificationRow,
     Theme,
@@ -332,6 +338,19 @@ export component MainWindow inherits Window {
     in-out property <float> linked_media_progress: 0.0;
     in-out property <string> linked_media_position_text: "";
     in-out property <string> linked_media_duration_text: "";
+    in-out property <int> linked_media_speed_x100: 100;
+    in-out property <bool> linked_media_can_seek: false;
+    in-out property <bool> linked_media_can_skip_next: true;
+    in-out property <bool> linked_media_can_skip_prev: true;
+    in-out property <string> linked_media_output_device: "";
+    in-out property <bool> linked_media_has_volume: false;
+    in-out property <int> linked_media_volume_level: 0;
+    in-out property <int> linked_media_volume_max: 15;
+    in-out property <int> linked_media_volume_percent: 0;
+    in-out property <bool> linked_media_volume_muted: false;
+    in-out property <[MediaSessionRow]> linked_media_sessions: [];
+    in-out property <[MediaCustomActionRow]> linked_media_custom_actions: [];
+    in-out property <[MediaQueueRow]> linked_media_queue: [];
     in-out property <bool> linked_has_hfp: false;
     in-out property <bool> linked_has_pbap: false;
     in-out property <bool> linked_has_map: false;
@@ -367,6 +386,14 @@ export component MainWindow inherits Window {
     callback disconnect_linked_phone();
     callback switch_linked_phone();
     callback linked_media_command(string);
+    callback linked_media_seek_ratio(float);
+    callback linked_media_seek_by_ms(int);
+    callback linked_media_set_volume(int);
+    callback linked_media_toggle_mute();
+    callback linked_media_set_speed(int);
+    callback linked_media_select_session(string);
+    callback linked_media_custom_action(string);
+    callback linked_media_skip_to_queue_item(string);
     callback dismiss_notification(string);
     callback clear_notifications();
     callback accept_pending_pair();
@@ -751,8 +778,66 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // Full-width scrollable container for Tabs 1..7
-            if root.active_tab != 0: ScrollView {
+            // Full-height non-squeezed layout for Media Tab 1
+            if root.active_tab == 1: VerticalLayout {
+                width: 100%;
+                height: 100%;
+                padding: 28px;
+                spacing: 16px;
+
+                if root.notice_text != "": NoticeBanner {
+                    vertical-stretch: 0;
+                    text: root.notice_text;
+                    is_error: root.notice_is_error;
+                    dismiss => { root.dismiss_notice(); }
+                }
+
+                MediaView {
+                    vertical-stretch: 1;
+                    phone_name: root.linked_phone_name;
+                    phone_connected: root.linked_phone_connected;
+                    has_media: root.linked_has_media;
+                    media_status: root.linked_media_status;
+                    media_title: root.linked_media_title;
+                    media_artist: root.linked_media_artist;
+                    media_album: root.linked_media_album;
+                    media_app: root.linked_media_app;
+                    media_artwork: root.linked_media_artwork;
+                    has_media_artwork: root.linked_has_media_artwork;
+                    media_progress: root.linked_media_progress;
+                    media_position_text: root.linked_media_position_text;
+                    media_duration_text: root.linked_media_duration_text;
+                    playback_speed_x100: root.linked_media_speed_x100;
+                    can_seek: root.linked_media_can_seek;
+                    can_skip_next: root.linked_media_can_skip_next;
+                    can_skip_prev: root.linked_media_can_skip_prev;
+                    output_device: root.linked_media_output_device;
+                    has_volume: root.linked_media_has_volume;
+                    volume_level: root.linked_media_volume_level;
+                    volume_max: root.linked_media_volume_max;
+                    volume_percent: root.linked_media_volume_percent;
+                    volume_muted: root.linked_media_volume_muted;
+                    sessions: root.linked_media_sessions;
+                    custom_actions: root.linked_media_custom_actions;
+                    queue: root.linked_media_queue;
+
+                    media_command(cmd) => { root.linked_media_command(cmd); }
+                    media_seek_ratio(ratio) => { root.linked_media_seek_ratio(ratio); }
+                    media_seek_by_ms(delta) => { root.linked_media_seek_by_ms(delta); }
+                    media_set_volume(lvl) => { root.linked_media_set_volume(lvl); }
+                    media_toggle_mute => { root.linked_media_toggle_mute(); }
+                    media_set_speed(speed) => { root.linked_media_set_speed(speed); }
+                    media_select_session(id) => { root.linked_media_select_session(id); }
+                    media_custom_action(id) => { root.linked_media_custom_action(id); }
+                    media_skip_to_queue_item(id) => { root.linked_media_skip_to_queue_item(id); }
+                    refresh_phone => { root.refresh_requested(); }
+                    select_theme_preset(idx) => { root.select_theme_preset(idx); }
+                    toggle_theme => { root.toggle_theme(); }
+                }
+            }
+
+            // Full-width scrollable container for Tabs 2..7
+            if root.active_tab >= 2: ScrollView {
                 width: 100%;
                 height: 100%;
 
@@ -766,24 +851,6 @@ export component MainWindow inherits Window {
                         text: root.notice_text;
                         is_error: root.notice_is_error;
                         dismiss => { root.dismiss_notice(); }
-                    }
-
-                    // TAB 1: DEDICATED MEDIA PLAYER
-                    if root.active_tab == 1: MediaView {
-                        phone_name: root.linked_phone_name;
-                        phone_connected: root.linked_phone_connected;
-                        has_media: root.linked_has_media;
-                        media_status: root.linked_media_status;
-                        media_title: root.linked_media_title;
-                        media_artist: root.linked_media_artist;
-                        media_album: root.linked_media_album;
-                        media_app: root.linked_media_app;
-                        media_artwork: root.linked_media_artwork;
-                        has_media_artwork: root.linked_has_media_artwork;
-                        media_progress: root.linked_media_progress;
-                        media_position_text: root.linked_media_position_text;
-                        media_duration_text: root.linked_media_duration_text;
-                        media_command(cmd) => { root.linked_media_command(cmd); }
                     }
 
                     // TAB 2: FULL CALL HISTORY

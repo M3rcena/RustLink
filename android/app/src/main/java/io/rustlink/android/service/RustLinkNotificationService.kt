@@ -23,6 +23,10 @@ import java.util.concurrent.ConcurrentHashMap
 class RustLinkNotificationService : NotificationListenerService() {
 
     private val iconCache = ConcurrentHashMap<String, String>()
+    // Tracks the last emitted signature per notification key so silent Android
+    // re-posts (FLAG_ONLY_ALERT_ONCE, badge refreshes, progress ticks) never
+    // spam duplicate desktop popups on Linux.
+    private val lastPostedSignatures = ConcurrentHashMap<String, String>()
 
     override fun onCreate() {
         super.onCreate()
@@ -53,6 +57,15 @@ class RustLinkNotificationService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification, rankingMap: RankingMap?) {
         instance = this
         val mapped = toPhoneNotification(sbn, rankingMap) ?: return
+        val sig = "${mapped.title}\u0000${mapped.body}\u0000${mapped.isLocked}"
+        val prev = lastPostedSignatures.put(mapped.id, sig)
+        if (prev == sig) {
+            return
+        }
+        if (lastPostedSignatures.size > MAX_POSTED_CACHE_ENTRIES) {
+            lastPostedSignatures.clear()
+            lastPostedSignatures[mapped.id] = sig
+        }
         RustLinkState.notificationCallbacks?.onNotificationPosted(mapped)
     }
 
@@ -62,6 +75,7 @@ class RustLinkNotificationService : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
+        lastPostedSignatures.remove(sbn.key)
         RustLinkState.notificationCallbacks?.onNotificationRemoved(sbn.key)
     }
 
@@ -79,6 +93,12 @@ class RustLinkNotificationService : NotificationListenerService() {
         }
         if ((n.flags and Notification.FLAG_ONGOING_EVENT) != 0 && !sbn.isClearable) return null
         if (n.category == Notification.CATEGORY_SERVICE && !sbn.isClearable) return null
+        if ((n.flags and Notification.FLAG_LOCAL_ONLY) != 0) return null
+        if (n.category == Notification.CATEGORY_TRANSPORT ||
+            n.extras.containsKey(Notification.EXTRA_MEDIA_SESSION)
+        ) {
+            return null
+        }
 
         val extras = n.extras
         val messagingLast = runCatching {
@@ -223,6 +243,7 @@ class RustLinkNotificationService : NotificationListenerService() {
         private const val ICON_SIZE_PX = 48
         private const val MAX_ICON_RAW_BYTES = 20 * 1024
         private const val MAX_ICON_CACHE_ENTRIES = 80
+        private const val MAX_POSTED_CACHE_ENTRIES = 160
 
         private val mainHandler = Handler(Looper.getMainLooper())
 

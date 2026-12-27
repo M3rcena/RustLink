@@ -10,13 +10,15 @@ use slint::{Image, ModelRc, VecModel};
 
 use crate::backend::DaemonSnapshot;
 use crate::generated::{
-    BtCandidateRow, CallPreviewRow, FeatureRow, MainWindow, MessagePreviewRow, NotificationRow,
+    BtCandidateRow, CallPreviewRow, FeatureRow, MainWindow, MediaCustomActionRow, MediaQueueRow,
+    MediaSessionRow, MessagePreviewRow, NotificationRow,
 };
 use crate::icon_cache::cached_slint_image;
 use crate::qr;
 
 thread_local! {
     static LAST_QR_URI: RefCell<String> = const { RefCell::new(String::new()) };
+    static LAST_MEDIA_ART_TRACK_KEY: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
 /// Anchor used by the 500 ms Slint timer to advance track position smoothly
@@ -90,6 +92,22 @@ pub(crate) fn apply_snapshot_direct(
     apply_calls(win, &snap.calls, now_ms);
     apply_messages(win, &snap.messages, now_ms);
     apply_pending_pairing(win, &snap.devices);
+}
+
+/// Applies a live `rustlink.media:report` directly on the Slint UI thread
+/// without running a full 10-call daemon snapshot refresh.
+pub(crate) fn apply_media_state_direct(
+    win: &MainWindow,
+    pm: &MediaState,
+    media_clock: &Arc<Mutex<MediaClockAnchor>>,
+) {
+    let now_ms = now_unix_ms();
+    if pm.is_active() {
+        apply_companion_media(win, pm, now_ms, media_clock);
+    } else {
+        apply_media_environment(win, pm);
+        clear_linked_media(win, media_clock, false);
+    }
 }
 
 pub(crate) fn progress_ratio(position_ms: u64, duration_ms: u64) -> f32 {
@@ -251,7 +269,7 @@ fn apply_linked_phone(
         win.set_linked_phone_connected(false);
         win.set_linked_battery_exact(false);
         win.set_linked_battery_charging(false);
-        clear_linked_media(win, media_clock);
+        clear_linked_media(win, media_clock, true);
         return;
     };
 
@@ -425,10 +443,15 @@ fn clean_media_field(v: Option<&str>) -> &str {
     }
 }
 
-fn clear_linked_media(win: &MainWindow, media_clock: &Arc<Mutex<MediaClockAnchor>>) {
+fn clear_linked_media(
+    win: &MainWindow,
+    media_clock: &Arc<Mutex<MediaClockAnchor>>,
+    clear_environment: bool,
+) {
     if let Ok(mut anchor) = media_clock.lock() {
         *anchor = MediaClockAnchor::default();
     }
+    LAST_MEDIA_ART_TRACK_KEY.with(|cell| cell.borrow_mut().clear());
     win.set_linked_has_media(false);
     win.set_linked_media_status("idle".into());
     win.set_linked_media_title(String::new().into());
@@ -440,6 +463,52 @@ fn clear_linked_media(win: &MainWindow, media_clock: &Arc<Mutex<MediaClockAnchor
     win.set_linked_media_progress(0.0);
     win.set_linked_media_position_text(String::new().into());
     win.set_linked_media_duration_text(String::new().into());
+    win.set_linked_media_speed_x100(100);
+    win.set_linked_media_can_seek(false);
+    win.set_linked_media_can_skip_next(false);
+    win.set_linked_media_can_skip_prev(false);
+    win.set_linked_media_custom_actions(ModelRc::new(VecModel::from(Vec::new())));
+    win.set_linked_media_queue(ModelRc::new(VecModel::from(Vec::new())));
+    if clear_environment {
+        win.set_linked_media_output_device(String::new().into());
+        win.set_linked_media_has_volume(false);
+        win.set_linked_media_volume_level(0);
+        win.set_linked_media_volume_max(15);
+        win.set_linked_media_volume_percent(0);
+        win.set_linked_media_volume_muted(false);
+        win.set_linked_media_sessions(ModelRc::new(VecModel::from(Vec::new())));
+    }
+}
+
+fn apply_media_environment(win: &MainWindow, pm: &MediaState) {
+    win.set_linked_media_output_device(pm.output_device.as_str().into());
+    if let Some(vol) = pm.volume {
+        win.set_linked_media_has_volume(vol.max > 0);
+        win.set_linked_media_volume_level(i32::from(vol.level));
+        win.set_linked_media_volume_max(i32::from(vol.max));
+        win.set_linked_media_volume_percent(i32::from(vol.percent()));
+        win.set_linked_media_volume_muted(vol.muted);
+    } else {
+        win.set_linked_media_has_volume(false);
+        win.set_linked_media_volume_level(0);
+        win.set_linked_media_volume_max(15);
+        win.set_linked_media_volume_percent(0);
+        win.set_linked_media_volume_muted(false);
+    }
+
+    let session_rows: Vec<MediaSessionRow> = pm
+        .sessions
+        .iter()
+        .map(|s| MediaSessionRow {
+            session_id: s.session_id.as_str().into(),
+            app_name: s.app_name.as_str().into(),
+            status: s.status.as_str().into(),
+            title: s.title.as_str().into(),
+            artist: s.artist.as_str().into(),
+            active: s.active,
+        })
+        .collect();
+    win.set_linked_media_sessions(ModelRc::new(VecModel::from(session_rows)));
 }
 
 fn apply_companion_media(
@@ -463,10 +532,20 @@ fn apply_companion_media(
     } else {
         pm.artist.as_str()
     };
+    let track_key = format!("{}|{}|{}|{}", pm.session_id, pm.title, pm.artist, pm.album);
+    let same_track = LAST_MEDIA_ART_TRACK_KEY.with(|cell| cell.borrow().as_str() == track_key);
+    let update_artwork = pm.artwork_png.is_some() || !same_track;
     let decoded_art = pm.artwork_png.as_deref().and_then(|b64| {
-        let key = format!("media:{}|{}|{}", pm.app_name, pm.title, b64.len());
+        let key = format!("media:{track_key}|{}", b64.len());
         cached_slint_image(&key, b64)
     });
+    if update_artwork {
+        LAST_MEDIA_ART_TRACK_KEY.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            slot.clear();
+            slot.push_str(&track_key);
+        });
+    }
     let is_playing = status == "playing";
     let speed_x100 = pm.playback_speed_x100.clamp(25, 400);
     let live_pos = if is_playing && pm.timestamp_ms > 0 && now_ms > pm.timestamp_ms {
@@ -508,11 +587,53 @@ fn apply_companion_media(
     win.set_linked_media_artist(artist.into());
     win.set_linked_media_album(pm.album.as_str().into());
     win.set_linked_media_app(pm.app_name.as_str().into());
-    win.set_linked_has_media_artwork(decoded_art.is_some());
-    win.set_linked_media_artwork(decoded_art.unwrap_or_default());
+    if update_artwork {
+        win.set_linked_has_media_artwork(decoded_art.is_some());
+        win.set_linked_media_artwork(decoded_art.unwrap_or_default());
+    }
     win.set_linked_media_progress(progress);
     win.set_linked_media_position_text(pos_text.into());
     win.set_linked_media_duration_text(dur_text.into());
+    win.set_linked_media_speed_x100(i32::from(speed_x100));
+    win.set_linked_media_can_seek(pm.can_seek);
+    win.set_linked_media_can_skip_next(pm.can_skip_next);
+    win.set_linked_media_can_skip_prev(pm.can_skip_prev);
+
+    apply_media_actions_and_queue(win, pm);
+    apply_media_environment(win, pm);
+}
+
+fn apply_media_actions_and_queue(win: &MainWindow, pm: &MediaState) {
+    let action_rows: Vec<MediaCustomActionRow> = pm
+        .custom_actions
+        .iter()
+        .map(|a| {
+            let icon = a.icon_png.as_deref().and_then(|b64| {
+                let key = format!("act:{}|{}", pm.session_id, a.action_id);
+                cached_slint_image(&key, b64)
+            });
+            MediaCustomActionRow {
+                action_id: a.action_id.as_str().into(),
+                label: a.label.as_str().into(),
+                has_icon: icon.is_some(),
+                icon: icon.unwrap_or_default(),
+            }
+        })
+        .collect();
+    win.set_linked_media_custom_actions(ModelRc::new(VecModel::from(action_rows)));
+
+    let queue_rows: Vec<MediaQueueRow> = pm
+        .queue
+        .iter()
+        .enumerate()
+        .map(|(idx, q)| MediaQueueRow {
+            queue_id: q.queue_id.to_string().into(),
+            index_text: (idx + 1).to_string().into(),
+            title: q.title.as_str().into(),
+            artist: q.artist.as_str().into(),
+        })
+        .collect();
+    win.set_linked_media_queue(ModelRc::new(VecModel::from(queue_rows)));
 }
 
 fn apply_linked_media(
@@ -529,8 +650,9 @@ fn apply_linked_media(
             apply_companion_media(win, pm, now_ms, media_clock);
             return;
         }
+        apply_media_environment(win, pm);
         if bt_media.and_then(|b| b.status.as_deref()) != Some("playing") {
-            clear_linked_media(win, media_clock);
+            clear_linked_media(win, media_clock, false);
             return;
         }
     }
@@ -540,7 +662,7 @@ fn apply_linked_media(
         let title = clean_media_field(m.title.as_deref());
         let is_active_playback = status == "playing" || status == "paused";
         if !is_active_playback && title.is_empty() {
-            clear_linked_media(win, media_clock);
+            clear_linked_media(win, media_clock, peer_media.is_none());
             return;
         }
         let display_title = if title.is_empty() && status == "playing" {
@@ -562,8 +684,14 @@ fn apply_linked_media(
         win.set_linked_media_progress(0.0);
         win.set_linked_media_position_text(String::new().into());
         win.set_linked_media_duration_text(String::new().into());
+        win.set_linked_media_speed_x100(100);
+        win.set_linked_media_can_seek(false);
+        win.set_linked_media_can_skip_next(true);
+        win.set_linked_media_can_skip_prev(true);
+        win.set_linked_media_custom_actions(ModelRc::new(VecModel::from(Vec::new())));
+        win.set_linked_media_queue(ModelRc::new(VecModel::from(Vec::new())));
     } else {
-        clear_linked_media(win, media_clock);
+        clear_linked_media(win, media_clock, true);
     }
 }
 

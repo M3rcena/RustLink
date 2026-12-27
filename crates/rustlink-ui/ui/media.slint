@@ -1,7 +1,209 @@
-import { Theme } from "./theme.slint";
-import { CircleIconButton, SvgIcon } from "./components.slint";
+import { ScrollView } from "std-widgets.slint";
+import {
+    MediaCustomActionRow,
+    MediaQueueRow,
+    MediaSessionRow,
+    Theme,
+} from "./theme.slint";
+import { CircleIconButton, SvgIcon, ThemeSwatchBar } from "./components.slint";
 
-/// Dedicated full-tab phone media player view (Android MediaSession + AVRCP).
+/// Clean pill button for -10s / +10s jumps.
+component SeekStepButton {
+    in property <string> label: "";
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 36px;
+
+    Rectangle {
+        border-radius: 18px;
+        background: !root.enabled
+            ? (Theme.is_dark ? #ffffff08 : #e2e8f0)
+            : (t.has-hover ? Theme.bg_card_hover : Theme.bg_card_secondary);
+        border-width: 1px;
+        border-color: !root.enabled
+            ? transparent
+            : (t.has-hover ? Theme.border_hover : Theme.border_subtle);
+        animate background, border-color { duration: 120ms; }
+
+        t := TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => { root.clicked(); }
+        }
+
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            alignment: center;
+
+            Text {
+                text: root.label;
+                color: !root.enabled ? Theme.text_muted : Theme.text_primary;
+                font-size: 12px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+/// Interactive scrubber bar with instant local drag preview and single-shot
+/// seek commit on pointer release (no continuous width animations).
+component InteractiveProgressBar {
+    in property <float> progress: 0.0;
+    in property <bool> active: false;
+    in property <bool> interactive: false;
+    callback seek_ratio(float);
+
+    private property <bool> is_scrubbing: false;
+    private property <float> scrub_ratio: 0.0;
+    private property <float> display_ratio: root.is_scrubbing
+        ? root.scrub_ratio
+        : Math.max(0.0, Math.min(1.0, root.progress));
+
+    height: 22px;
+
+    touch := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: root.interactive ? pointer : default;
+
+        pointer-event(ev) => {
+            if !root.interactive || self.width <= 0px {
+                return;
+            }
+            if ev.kind == PointerEventKind.down {
+                root.is_scrubbing = true;
+                root.scrub_ratio = Math.max(0.0, Math.min(1.0, self.mouse-x / self.width));
+            } else if ev.kind == PointerEventKind.up {
+                if root.is_scrubbing {
+                    root.scrub_ratio = Math.max(0.0, Math.min(1.0, self.mouse-x / self.width));
+                    root.is_scrubbing = false;
+                    root.seek_ratio(root.scrub_ratio);
+                }
+            } else if ev.kind == PointerEventKind.cancel {
+                root.is_scrubbing = false;
+            }
+        }
+
+        moved => {
+            if root.is_scrubbing && self.pressed && self.width > 0px {
+                root.scrub_ratio = Math.max(0.0, Math.min(1.0, self.mouse-x / self.width));
+            }
+        }
+    }
+
+    Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        height: (touch.has-hover || root.is_scrubbing) && root.interactive ? 8px : 6px;
+        border-radius: self.height / 2;
+        background: Theme.bg_input;
+        clip: true;
+
+        if root.active: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width * root.display_ratio;
+            height: 100%;
+            border-radius: parent.border-radius;
+            background: Theme.accent;
+        }
+    }
+
+    if root.active && root.interactive && (touch.has-hover || root.is_scrubbing): Rectangle {
+        width: root.is_scrubbing ? 16px : 14px;
+        height: self.width;
+        border-radius: self.width / 2;
+        x: Math.max(0px, Math.min(parent.width - self.width, parent.width * root.display_ratio - self.width / 2));
+        y: (parent.height - self.height) / 2;
+        background: #ffffff;
+        border-width: 2.5px;
+        border-color: Theme.accent;
+    }
+}
+
+/// Sleek inline volume slider mapped to Android `AudioManager.STREAM_MUSIC`.
+component InlineVolumeSlider {
+    in property <int> level: 0;
+    in property <int> max_level: 15;
+    in property <bool> muted: false;
+    in property <bool> enabled: false;
+    callback set_level(int);
+
+    private property <bool> is_dragging: false;
+    private property <float> drag_ratio: 0.0;
+    private property <float> live_ratio: root.max_level > 0 && !root.muted
+        ? Math.max(0.0, Math.min(1.0, root.level / root.max_level))
+        : 0.0;
+    private property <float> display_ratio: root.is_dragging ? root.drag_ratio : root.live_ratio;
+
+    height: 22px;
+
+    touch := TouchArea {
+        enabled: root.enabled && root.max_level > 0;
+        mouse-cursor: (root.enabled && root.max_level > 0) ? pointer : default;
+
+        pointer-event(ev) => {
+            if !root.enabled || root.max_level <= 0 || self.width <= 0px {
+                return;
+            }
+            if ev.kind == PointerEventKind.down {
+                root.is_dragging = true;
+                root.drag_ratio = Math.max(0.0, Math.min(1.0, self.mouse-x / self.width));
+            } else if ev.kind == PointerEventKind.up {
+                if root.is_dragging {
+                    root.drag_ratio = Math.max(0.0, Math.min(1.0, self.mouse-x / self.width));
+                    root.is_dragging = false;
+                    root.set_level(Math.round(root.drag_ratio * root.max_level));
+                }
+            } else if ev.kind == PointerEventKind.cancel {
+                root.is_dragging = false;
+            }
+        }
+
+        moved => {
+            if root.is_dragging && self.pressed && self.width > 0px {
+                root.drag_ratio = Math.max(0.0, Math.min(1.0, self.mouse-x / self.width));
+            }
+        }
+    }
+
+    Rectangle {
+        x: 0px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width;
+        height: (touch.has-hover || root.is_dragging) && root.enabled ? 7px : 5px;
+        border-radius: self.height / 2;
+        background: Theme.bg_input;
+        clip: true;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width * root.display_ratio;
+            height: 100%;
+            border-radius: parent.border-radius;
+            background: root.muted ? Theme.text_muted : Theme.accent;
+        }
+    }
+
+    if root.enabled && root.max_level > 0: Rectangle {
+        width: root.is_dragging ? 15px : (touch.has-hover ? 13px : 11px);
+        height: self.width;
+        border-radius: self.width / 2;
+        x: Math.max(0px, Math.min(parent.width - self.width, parent.width * root.display_ratio - self.width / 2));
+        y: (parent.height - self.height) / 2;
+        background: #ffffff;
+        border-width: 2px;
+        border-color: root.muted ? Theme.text_muted : Theme.accent;
+    }
+}
+
+/// Full-width studio Media tab: cohesive Now Playing stage with centered
+/// transport controls, inline volume & playback speed, plus Active Players
+/// and Up Next queue below.
 export component MediaView {
     in property <string> phone_name: "My Phone";
     in property <bool> phone_connected: false;
@@ -17,44 +219,126 @@ export component MediaView {
     in property <string> media_position_text: "";
     in property <string> media_duration_text: "";
 
+    in property <int> playback_speed_x100: 100;
+    in property <bool> can_seek: false;
+    in property <bool> can_skip_next: false;
+    in property <bool> can_skip_prev: false;
+    in property <string> output_device: "";
+    in property <bool> has_volume: false;
+    in property <int> volume_level: 0;
+    in property <int> volume_max: 15;
+    in property <int> volume_percent: 0;
+    in property <bool> volume_muted: false;
+    in property <[MediaSessionRow]> sessions: [];
+    in property <[MediaCustomActionRow]> custom_actions: [];
+    in property <[MediaQueueRow]> queue: [];
+
     callback media_command(string);
+    callback media_seek_ratio(float);
+    callback media_seek_by_ms(int);
+    callback media_set_volume(int);
+    callback media_toggle_mute();
+    callback media_set_speed(int);
+    callback media_select_session(string);
+    callback media_custom_action(string);
+    callback media_skip_to_queue_item(string);
+    callback refresh_phone();
+    callback select_theme_preset(int);
+    callback toggle_theme();
 
     VerticalLayout {
-        spacing: 22px;
-        alignment: start;
+        width: 100%;
+        height: 100%;
+        spacing: 20px;
 
-        Text {
-            text: "Media Player";
-            color: Theme.text_primary;
-            font-size: 26px;
-            font-weight: 800;
+        // CLEAN TOP HEADER
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 16px;
+            vertical-stretch: 0;
+
+            HorizontalLayout {
+                spacing: 14px;
+                alignment: start;
+
+                Text {
+                    text: "Media";
+                    color: Theme.text_primary;
+                    font-size: 24px;
+                    font-weight: 800;
+                    vertical-alignment: center;
+                }
+
+                if root.output_device != "": VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 15px;
+                        background: Theme.bg_card;
+                        border-width: 1px;
+                        border-color: Theme.border_subtle;
+
+                        HorizontalLayout {
+                            padding-left: 11px;
+                            padding-right: 12px;
+                            spacing: 6px;
+                            alignment: center;
+
+                            VerticalLayout {
+                                alignment: center;
+                                SvgIcon {
+                                    commands: "M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z";
+                                    stroke_color: Theme.accent;
+                                    size: 13px;
+                                }
+                            }
+
+                            Text {
+                                text: root.output_device;
+                                color: Theme.text_secondary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                ThemeSwatchBar {
+                    select_preset(idx) => { root.select_theme_preset(idx); }
+                    toggle_dark => { root.toggle_theme(); }
+                }
+            }
         }
 
+        // FULL-WIDTH HERO PLAYER STAGE
         Rectangle {
+            vertical-stretch: 0;
             border-radius: 22px;
             background: Theme.bg_card;
             border-width: 1px;
             border-color: Theme.border_subtle;
-            drop-shadow-blur: 20px;
-            drop-shadow-color: Theme.card_shadow_color;
             clip: true;
 
-            HorizontalLayout {
-                padding: 32px;
-                spacing: 32px;
-                alignment: space-between;
+            VerticalLayout {
+                padding: 28px;
+                spacing: 22px;
 
+                // Track Artwork + Rich Metadata
                 HorizontalLayout {
-                    spacing: 26px;
-                    horizontal-stretch: 1;
+                    spacing: 28px;
 
-                    // Large artwork emblem / album cover
+                    // Crisp 176x176 rounded album cover (no glow, no white border)
                     VerticalLayout {
                         alignment: center;
+
                         Rectangle {
-                            width: 140px;
-                            height: 140px;
-                            border-radius: 24px;
+                            width: 176px;
+                            height: 176px;
+                            border-radius: 18px;
                             background: root.has_media_artwork
                                 ? transparent
                                 : (root.media_status == "playing"
@@ -78,27 +362,50 @@ export component MediaView {
                                     SvgIcon {
                                         commands: "M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z";
                                         stroke_color: root.media_status == "playing" ? #ffffff : Theme.text_muted;
-                                        size: 52px;
+                                        size: 56px;
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Track metadata + progress + transport controls
+                    // Track Details + App Custom Actions
                     VerticalLayout {
                         horizontal-stretch: 1;
                         alignment: center;
-                        spacing: 16px;
+                        spacing: 12px;
 
                         VerticalLayout {
                             spacing: 6px;
 
-                            if root.has_media && root.media_app != "": Text {
-                                text: root.media_app;
-                                color: Theme.accent;
-                                font-size: 12px;
-                                font-weight: 700;
+                            if root.has_media: HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                if root.media_app != "": Text {
+                                    text: root.media_app;
+                                    color: Theme.accent;
+                                    font-size: 12.5px;
+                                    font-weight: 800;
+                                    vertical-alignment: center;
+                                }
+
+                                if root.media_app != "": Text {
+                                    text: "·";
+                                    color: Theme.text_muted;
+                                    font-size: 12.5px;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: root.media_status == "playing"
+                                        ? "Playing"
+                                        : (root.media_status == "paused" ? "Paused" : "Ready");
+                                    color: root.media_status == "playing" ? Theme.success : Theme.text_muted;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
                             }
 
                             Text {
@@ -106,7 +413,7 @@ export component MediaView {
                                     ? root.media_title
                                     : "Nothing playing";
                                 color: Theme.text_primary;
-                                font-size: 26px;
+                                font-size: 28px;
                                 font-weight: 800;
                                 overflow: elide;
                             }
@@ -114,94 +421,624 @@ export component MediaView {
                             Text {
                                 text: root.has_media
                                     ? (root.media_artist != ""
-                                        ? (root.media_artist + (root.media_album != "" ? ("  ·  " + root.media_album) : ""))
-                                        : ("Audio on " + root.phone_name))
-                                    : ("Play music or video on " + root.phone_name + " to control playback here.");
+                                        ? root.media_artist
+                                        : ("Playing on " + root.phone_name))
+                                    : ("Play music, podcasts, or videos on " + root.phone_name + " to control playback here.");
                                 color: Theme.text_secondary;
-                                font-size: 14px;
-                                wrap: word-wrap;
+                                font-size: 15.5px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+
+                            if root.has_media && root.media_album != "": Text {
+                                text: root.media_album;
+                                color: Theme.text_muted;
+                                font-size: 13px;
+                                font-weight: 500;
+                                overflow: elide;
                             }
                         }
 
-                        // Progress bar (empty when idle)
-                        VerticalLayout {
-                            spacing: 6px;
-
-                            Rectangle {
-                                height: 5px;
-                                border-radius: 2.5px;
-                                background: Theme.bg_input;
-                                clip: true;
-
-                                if root.has_media && (root.media_status == "playing" || root.media_status == "paused"): Rectangle {
-                                    x: 0px;
-                                    y: 0px;
-                                    width: parent.width * (root.media_duration_text != ""
-                                        ? Math.max(0.0, Math.min(1.0, root.media_progress))
-                                        : (root.media_status == "playing" ? 0.58 : 0.25));
-                                    height: 100%;
-                                    border-radius: 2.5px;
-                                    background: Theme.accent;
-                                    animate width { duration: 240ms; easing: ease-out; }
-                                }
-                            }
-
-                            if root.has_media && root.media_duration_text != "": HorizontalLayout {
-                                alignment: space-between;
-                                Text {
-                                    text: root.media_position_text;
-                                    color: Theme.text_muted;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                }
-                                Text {
-                                    text: root.media_duration_text;
-                                    color: Theme.text_muted;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 14px;
+                        if root.has_media && root.custom_actions.length > 0: HorizontalLayout {
+                            spacing: 8px;
                             alignment: start;
 
-                            VerticalLayout {
-                                alignment: center;
-                                CircleIconButton {
-                                    btn_size: 46px;
-                                    icon_size: 18px;
-                                    enabled: root.phone_connected && root.has_media;
-                                    icon_commands: "M19 20L9 12l10-8v16zM5 19V5";
-                                    clicked => { root.media_command("previous"); }
-                                }
-                            }
+                            for act in root.custom_actions: Rectangle {
+                                height: 32px;
+                                max-width: 150px;
+                                border-radius: 10px;
+                                background: act_t.has-hover
+                                    ? Theme.bg_card_hover
+                                    : Theme.bg_card_secondary;
+                                border-width: 1px;
+                                border-color: act_t.has-hover
+                                    ? Theme.border_hover
+                                    : Theme.border_subtle;
+                                animate background, border-color { duration: 120ms; }
 
-                            VerticalLayout {
-                                alignment: center;
-                                CircleIconButton {
-                                    btn_size: 56px;
-                                    icon_size: 22px;
-                                    primary: true;
-                                    enabled: root.phone_connected && root.has_media;
-                                    icon_commands: root.media_status == "playing"
-                                        ? "M10 4H6v16h4V4zm8 0h-4v16h4V4z"
-                                        : "M8 5v14l11-7z";
-                                    clicked => {
-                                        root.media_command(root.media_status == "playing" ? "pause" : "play");
+                                act_t := TouchArea {
+                                    enabled: root.phone_connected;
+                                    mouse-cursor: root.phone_connected ? pointer : default;
+                                    clicked => { root.media_custom_action(act.action_id); }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 11px;
+                                    spacing: 6px;
+                                    alignment: center;
+
+                                    if act.has_icon: VerticalLayout {
+                                        alignment: center;
+                                        Image {
+                                            width: 15px;
+                                            height: 15px;
+                                            source: act.icon;
+                                            image-fit: contain;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: act.label;
+                                        color: Theme.text_primary;
+                                        font-size: 11.5px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                        overflow: elide;
                                     }
                                 }
                             }
+                        }
+                    }
+                }
 
-                            VerticalLayout {
-                                alignment: center;
-                                CircleIconButton {
-                                    btn_size: 46px;
-                                    icon_size: 18px;
-                                    enabled: root.phone_connected && root.has_media;
-                                    icon_commands: "M5 4l10 8-10 8V4zM19 5v14";
-                                    clicked => { root.media_command("next"); }
+                // FULL-WIDTH SCRUBBER + TIMESTAMPS
+                VerticalLayout {
+                    spacing: 4px;
+
+                    InteractiveProgressBar {
+                        active: root.has_media && (root.media_status == "playing" || root.media_status == "paused");
+                        interactive: root.phone_connected && root.has_media && root.can_seek && root.media_duration_text != "";
+                        progress: root.media_duration_text != ""
+                            ? root.media_progress
+                            : (root.media_status == "playing" ? 0.58 : 0.25);
+                        seek_ratio(r) => { root.media_seek_ratio(r); }
+                    }
+
+                    HorizontalLayout {
+                        alignment: space-between;
+
+                        Text {
+                            text: root.has_media && root.media_duration_text != ""
+                                ? root.media_position_text
+                                : "0:00";
+                            color: Theme.text_muted;
+                            font-size: 11.5px;
+                            font-weight: 700;
+                        }
+
+                        if root.has_media && root.playback_speed_x100 != 100: Text {
+                            text: "\{root.playback_speed_x100 / 100}× speed";
+                            color: Theme.accent;
+                            font-size: 11px;
+                            font-weight: 700;
+                        }
+
+                        Text {
+                            text: root.has_media && root.media_duration_text != ""
+                                ? root.media_duration_text
+                                : "--:--";
+                            color: Theme.text_muted;
+                            font-size: 11.5px;
+                            font-weight: 700;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border_subtle;
+                }
+
+                // GOLDEN-RATIO 3-ZONE CONTROL DECK:
+                // Left: Speed | Center: Transport | Right: Phone Volume
+                HorizontalLayout {
+                    spacing: 16px;
+                    alignment: space-between;
+
+                    // LEFT ZONE: Playback Speed Presets
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        alignment: start;
+
+                        VerticalLayout {
+                            alignment: center;
+
+                            Rectangle {
+                                height: 34px;
+                                border-radius: 10px;
+                                background: Theme.bg_card_secondary;
+                                border-width: 1px;
+                                border-color: Theme.border_subtle;
+
+                                HorizontalLayout {
+                                    padding: 3px;
+                                    spacing: 2px;
+
+                                    for preset in [
+                                        { label: "0.75×", speed: 75 },
+                                        { label: "1×", speed: 100 },
+                                        { label: "1.25×", speed: 125 },
+                                        { label: "1.5×", speed: 150 },
+                                        { label: "2×", speed: 200 },
+                                    ]: Rectangle {
+                                        height: 26px;
+                                        border-radius: 7px;
+                                        background: root.has_media && root.playback_speed_x100 == preset.speed
+                                            ? Theme.accent
+                                            : (sp_t.has-hover && root.phone_connected && root.has_media
+                                                ? Theme.bg_card_hover
+                                                : transparent);
+
+                                        sp_t := TouchArea {
+                                            enabled: root.phone_connected && root.has_media;
+                                            mouse-cursor: (root.phone_connected && root.has_media) ? pointer : default;
+                                            clicked => { root.media_set_speed(preset.speed); }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            alignment: center;
+
+                                            Text {
+                                                text: preset.label;
+                                                color: root.has_media && root.playback_speed_x100 == preset.speed
+                                                    ? #ffffff
+                                                    : (root.phone_connected && root.has_media
+                                                        ? Theme.text_secondary
+                                                        : Theme.text_muted);
+                                                font-size: 11px;
+                                                font-weight: 700;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // CENTER ZONE: Iconic Centered Transport Cluster
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            SeekStepButton {
+                                label: "-10s";
+                                enabled: root.phone_connected && root.has_media && root.can_seek;
+                                clicked => { root.media_seek_by_ms(-10000); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            CircleIconButton {
+                                btn_size: 44px;
+                                icon_size: 17px;
+                                enabled: root.phone_connected && root.has_media && root.can_skip_prev;
+                                icon_commands: "M19 20L9 12l10-8v16zM5 19V5";
+                                clicked => { root.media_command("previous"); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            CircleIconButton {
+                                btn_size: 58px;
+                                icon_size: 22px;
+                                primary: true;
+                                enabled: root.phone_connected && root.has_media;
+                                icon_commands: root.media_status == "playing"
+                                    ? "M10 4H6v16h4V4zm8 0h-4v16h4V4z"
+                                    : "M8 5v14l11-7z";
+                                clicked => {
+                                    root.media_command(root.media_status == "playing" ? "pause" : "play");
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            CircleIconButton {
+                                btn_size: 44px;
+                                icon_size: 17px;
+                                enabled: root.phone_connected && root.has_media && root.can_skip_next;
+                                icon_commands: "M5 4l10 8-10 8V4zM19 5v14";
+                                clicked => { root.media_command("next"); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            SeekStepButton {
+                                label: "+10s";
+                                enabled: root.phone_connected && root.has_media && root.can_seek;
+                                clicked => { root.media_seek_by_ms(10000); }
+                            }
+                        }
+                    }
+
+                    // RIGHT ZONE: Inline Phone Volume Control
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        alignment: end;
+                        spacing: 10px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 34px;
+                                height: 34px;
+                                border-radius: 10px;
+                                background: root.volume_muted
+                                    ? #ef444424
+                                    : (mute_t.has-hover && root.phone_connected
+                                        ? Theme.bg_card_hover
+                                        : Theme.bg_card_secondary);
+                                border-width: 1px;
+                                border-color: root.volume_muted
+                                    ? #ef444466
+                                    : (mute_t.has-hover && root.phone_connected
+                                        ? Theme.border_hover
+                                        : Theme.border_subtle);
+
+                                mute_t := TouchArea {
+                                    enabled: root.phone_connected && root.has_volume;
+                                    mouse-cursor: (root.phone_connected && root.has_volume) ? pointer : default;
+                                    clicked => { root.media_toggle_mute(); }
+                                }
+
+                                HorizontalLayout {
+                                    alignment: center;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SvgIcon {
+                                            commands: root.volume_muted
+                                                ? "M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15zM17 14l2-2m0 0l2-2m-2 2l-2-2m2 2l2 2"
+                                                : "M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z";
+                                            stroke_color: !root.phone_connected || !root.has_volume
+                                                ? Theme.text_muted
+                                                : (root.volume_muted ? Theme.danger : Theme.text_primary);
+                                            size: 16px;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            width: 136px;
+                            InlineVolumeSlider {
+                                level: root.volume_level;
+                                max_level: root.volume_max;
+                                muted: root.volume_muted;
+                                enabled: root.phone_connected && root.has_volume;
+                                set_level(lvl) => { root.media_set_volume(lvl); }
+                            }
+                        }
+
+                        Text {
+                            width: 38px;
+                            text: !root.has_volume
+                                ? "--"
+                                : (root.volume_muted ? "Mute" : "\{root.volume_percent}%");
+                            color: root.volume_muted ? Theme.danger : Theme.text_secondary;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            horizontal-alignment: right;
+                        }
+                    }
+                }
+            }
+        }
+
+        // BOTTOM ROW: Active Players (Left 1/3) + Up Next Queue (Right 2/3)
+        HorizontalLayout {
+            vertical-stretch: 1;
+            min-height: 200px;
+            spacing: 20px;
+
+            // ACTIVE PLAYERS
+            Rectangle {
+                min-width: 0px;
+                preferred-width: 0px;
+                horizontal-stretch: 2;
+                border-radius: 22px;
+                background: Theme.bg_card;
+                border-width: 1px;
+                border-color: Theme.border_subtle;
+                clip: true;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+
+                        Text {
+                            text: "Active Players";
+                            color: Theme.text_primary;
+                            font-size: 15.5px;
+                            font-weight: 800;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: root.sessions.length == 0
+                                ? "None"
+                                : (root.sessions.length == 1
+                                    ? "1 app"
+                                    : "\{root.sessions.length} apps");
+                            color: Theme.text_muted;
+                            font-size: 11.5px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.border_subtle;
+                    }
+
+                    if root.sessions.length == 0: VerticalLayout {
+                        vertical-stretch: 1;
+                        alignment: center;
+                        spacing: 4px;
+
+                        Text {
+                            text: "No active players";
+                            color: Theme.text_secondary;
+                            font-size: 13px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: "Open media apps on your phone appear here for 1-click switching.";
+                            color: Theme.text_muted;
+                            font-size: 11.5px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if root.sessions.length > 0: ScrollView {
+                        vertical-stretch: 1;
+
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            padding-right: 4px;
+
+                            for sess in root.sessions: Rectangle {
+                                vertical-stretch: 0;
+                                border-radius: 13px;
+                                background: sess.active
+                                    ? Theme.accent.transparentize(0.86)
+                                    : (st.has-hover ? Theme.bg_card_hover : Theme.bg_card_secondary);
+                                border-width: 1px;
+                                border-color: sess.active
+                                    ? Theme.accent.transparentize(0.45)
+                                    : (st.has-hover ? Theme.border_hover : Theme.border_subtle);
+
+                                st := TouchArea {
+                                    enabled: root.phone_connected && !sess.active;
+                                    mouse-cursor: (root.phone_connected && !sess.active) ? pointer : default;
+                                    clicked => { root.media_select_session(sess.session_id); }
+                                }
+
+                                HorizontalLayout {
+                                    padding: 12px;
+                                    spacing: 10px;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 4px;
+                                            height: 28px;
+                                            border-radius: 2px;
+                                            background: sess.active
+                                                ? Theme.accent
+                                                : (sess.status == "playing" ? Theme.success : Theme.border_subtle);
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+
+                                        HorizontalLayout {
+                                            spacing: 8px;
+                                            alignment: space-between;
+
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: sess.app_name != "" ? sess.app_name : sess.session_id;
+                                                color: Theme.text_primary;
+                                                font-size: 13px;
+                                                font-weight: 800;
+                                                overflow: elide;
+                                            }
+
+                                            Text {
+                                                text: sess.active
+                                                    ? (sess.status == "playing" ? "Playing" : "Active")
+                                                    : (sess.status == "playing" ? "Playing" : "Paused");
+                                                color: sess.active
+                                                    ? Theme.accent
+                                                    : (sess.status == "playing" ? Theme.success : Theme.text_muted);
+                                                font-size: 11px;
+                                                font-weight: 700;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: sess.title != ""
+                                                ? (sess.artist != "" ? (sess.title + " · " + sess.artist) : sess.title)
+                                                : "Ready to play";
+                                            color: Theme.text_secondary;
+                                            font-size: 11.5px;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // UP NEXT QUEUE
+            Rectangle {
+                min-width: 0px;
+                preferred-width: 0px;
+                horizontal-stretch: 3;
+                border-radius: 22px;
+                background: Theme.bg_card;
+                border-width: 1px;
+                border-color: Theme.border_subtle;
+                clip: true;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+
+                        Text {
+                            text: "Up Next";
+                            color: Theme.text_primary;
+                            font-size: 15.5px;
+                            font-weight: 800;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: root.queue.length == 0
+                                ? "Empty"
+                                : "\{root.queue.length} tracks";
+                            color: Theme.text_muted;
+                            font-size: 11.5px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.border_subtle;
+                    }
+
+                    if root.queue.length == 0: VerticalLayout {
+                        vertical-stretch: 1;
+                        alignment: center;
+                        spacing: 4px;
+
+                        Text {
+                            text: "No queue available";
+                            color: Theme.text_secondary;
+                            font-size: 13px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: "Apps that expose an Up Next playlist will list upcoming tracks here.";
+                            color: Theme.text_muted;
+                            font-size: 11.5px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if root.queue.length > 0: ScrollView {
+                        vertical-stretch: 1;
+
+                        VerticalLayout {
+                            alignment: start;
+                            spacing: 6px;
+                            padding-right: 4px;
+
+                            for item in root.queue: Rectangle {
+                                vertical-stretch: 0;
+                                border-radius: 12px;
+                                background: qt.has-hover
+                                    ? Theme.bg_card_hover
+                                    : Theme.bg_card_secondary;
+                                border-width: 1px;
+                                border-color: qt.has-hover
+                                    ? Theme.border_hover
+                                    : Theme.border_subtle;
+
+                                qt := TouchArea {
+                                    enabled: root.phone_connected;
+                                    mouse-cursor: root.phone_connected ? pointer : default;
+                                    clicked => { root.media_skip_to_queue_item(item.queue_id); }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    padding-top: 9px;
+                                    padding-bottom: 9px;
+                                    spacing: 12px;
+
+                                    Text {
+                                        width: 22px;
+                                        text: item.index_text;
+                                        color: qt.has-hover ? Theme.accent : Theme.text_muted;
+                                        font-size: 11.5px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                        horizontal-alignment: center;
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+
+                                        Text {
+                                            text: item.title != "" ? item.title : "Untitled Track";
+                                            color: Theme.text_primary;
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                            overflow: elide;
+                                        }
+
+                                        if item.artist != "": Text {
+                                            text: item.artist;
+                                            color: Theme.text_secondary;
+                                            font-size: 11.5px;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    if qt.has-hover: VerticalLayout {
+                                        alignment: center;
+                                        SvgIcon {
+                                            commands: "M8 5v14l11-7z";
+                                            stroke_color: Theme.accent;
+                                            size: 13px;
+                                        }
+                                    }
                                 }
                             }
                         }

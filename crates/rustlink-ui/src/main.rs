@@ -31,7 +31,7 @@ use clap::Parser;
 use rustlink_bluetooth::{BtAddress, BtMediaCommand};
 use rustlink_core::{AppPaths, LinkEvent};
 use rustlink_ipc::{IpcClient, IpcRequest, IpcResponse};
-use rustlink_protocol::{DeviceId, PhoneNotification};
+use rustlink_protocol::{DeviceId, MediaControlAction, MediaState, PhoneNotification};
 use rustlinkd::DaemonHandle;
 use slint::{ComponentHandle, ModelRc, Timer, TimerMode, VecModel, Weak};
 use tracing_subscriber::EnvFilter;
@@ -42,7 +42,8 @@ use crate::backend::{
 };
 use crate::generated::{EventRow, MainWindow, SplashWindow, Theme};
 use crate::view_model::{
-    MediaClockAnchor, apply_snapshot_direct, format_media_clock, progress_ratio,
+    MediaClockAnchor, apply_media_state_direct, apply_snapshot_direct, format_media_clock,
+    progress_ratio,
 };
 
 const MAX_EVENT_LOG: usize = 120;
@@ -169,6 +170,18 @@ impl UiContext {
                     }
                 }
                 Err(err) => ctx.set_notice(err, true),
+            }
+        });
+    }
+
+    /// Sends a low-latency IPC command without triggering a full 10-call
+    /// snapshot fetch afterward (used for media controls where the phone pushes
+    /// back a lightweight delta `rustlink.media:report` immediately).
+    fn dispatch_ipc_fire_and_forget(self: &Arc<Self>, req: IpcRequest) {
+        let ctx = Arc::clone(self);
+        self.rt.spawn(async move {
+            if let Err(err) = send_ipc(&ctx.socket_path, req).await {
+                ctx.set_notice(err, true);
             }
         });
     }
@@ -393,11 +406,11 @@ fn run_main_window(
     wire_bluetooth_callbacks(&main_win, &ctx);
     spawn_event_subscriber(Arc::clone(&ctx));
 
-    // Smoothly advance the live media progress bar & timestamp clock on the UI
-    // thread while a track is playing (zero extra Bluetooth/IPC traffic).
+    // Advance the live media progress bar & timestamp clock once per second
+    // on the UI thread while a track is playing (zero extra Bluetooth/IPC traffic).
     let media_timer = Timer::default();
     let timer_weak = main_win.as_weak();
-    media_timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
+    media_timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
         let Ok(anchor) = media_clock.lock() else {
             return;
         };
@@ -579,8 +592,10 @@ fn wire_linked_phone_actions(win: &MainWindow, ctx: &Arc<UiContext>) {
             "previous" => BtMediaCommand::Previous,
             _ => return,
         };
-        c.dispatch_ipc(IpcRequest::MediaCommand { command }, true);
+        c.dispatch_ipc_fire_and_forget(IpcRequest::MediaCommand { command });
     });
+
+    wire_rich_media_callbacks(win, ctx);
 
     let c = Arc::clone(ctx);
     win.on_dismiss_notification(move |id| {
@@ -611,6 +626,128 @@ fn wire_linked_phone_actions(win: &MainWindow, ctx: &Arc<UiContext>) {
                 },
                 false,
             );
+        }
+    });
+}
+
+fn wire_rich_media_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
+    wire_media_seek_callbacks(win, ctx);
+    wire_media_deck_callbacks(win, ctx);
+}
+
+fn wire_media_seek_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_linked_media_seek_ratio(move |ratio| {
+        let clamped = f64::from(ratio.clamp(0.0, 1.0));
+        let target_ms = c.media_clock.lock().ok().and_then(|mut anchor| {
+            if anchor.duration_ms == 0 {
+                return None;
+            }
+            #[allow(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss
+            )]
+            let pos = ((anchor.duration_ms as f64) * clamped).round() as u64;
+            let pos = pos.min(anchor.duration_ms);
+            anchor.base_position_ms = pos;
+            anchor.anchored_at = Instant::now();
+            if let Some(w) = weak.upgrade() {
+                w.set_linked_media_progress(progress_ratio(pos, anchor.duration_ms));
+                w.set_linked_media_position_text(format_media_clock(pos).into());
+            }
+            Some(pos)
+        });
+        if let Some(position_ms) = target_ms {
+            c.dispatch_ipc_fire_and_forget(IpcRequest::MediaControl {
+                action: MediaControlAction::SeekTo { position_ms },
+            });
+        }
+    });
+
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_linked_media_seek_by_ms(move |delta| {
+        let delta_ms = i64::from(delta);
+        if let Ok(mut anchor) = c.media_clock.lock()
+            && anchor.duration_ms > 0
+        {
+            let elapsed_ms = if anchor.playing {
+                let raw = u64::try_from(anchor.anchored_at.elapsed().as_millis()).unwrap_or(0);
+                raw.saturating_mul(u64::from(anchor.speed_x100)) / 100
+            } else {
+                0
+            };
+            let current = anchor.base_position_ms.saturating_add(elapsed_ms);
+            let next = if delta_ms >= 0 {
+                current
+                    .saturating_add(delta_ms.unsigned_abs())
+                    .min(anchor.duration_ms)
+            } else {
+                current.saturating_sub(delta_ms.unsigned_abs())
+            };
+            anchor.base_position_ms = next;
+            anchor.anchored_at = Instant::now();
+            if let Some(w) = weak.upgrade() {
+                w.set_linked_media_progress(progress_ratio(next, anchor.duration_ms));
+                w.set_linked_media_position_text(format_media_clock(next).into());
+            }
+        }
+        c.dispatch_ipc_fire_and_forget(IpcRequest::MediaControl {
+            action: MediaControlAction::SeekBy { delta_ms },
+        });
+    });
+}
+
+fn wire_media_deck_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
+    let c = Arc::clone(ctx);
+    win.on_linked_media_set_volume(move |level| {
+        let level = u16::try_from(level.max(0)).unwrap_or(u16::MAX);
+        c.dispatch_ipc_fire_and_forget(IpcRequest::MediaControl {
+            action: MediaControlAction::SetVolume { level },
+        });
+    });
+
+    let c = Arc::clone(ctx);
+    win.on_linked_media_toggle_mute(move || {
+        c.dispatch_ipc_fire_and_forget(IpcRequest::MediaControl {
+            action: MediaControlAction::ToggleMute,
+        });
+    });
+
+    let c = Arc::clone(ctx);
+    win.on_linked_media_set_speed(move |speed| {
+        let speed_x100 = u16::try_from(speed.clamp(25, 400)).unwrap_or(100);
+        c.dispatch_ipc_fire_and_forget(IpcRequest::MediaControl {
+            action: MediaControlAction::SetSpeed { speed_x100 },
+        });
+    });
+
+    let c = Arc::clone(ctx);
+    win.on_linked_media_select_session(move |session_id| {
+        c.dispatch_ipc_fire_and_forget(IpcRequest::MediaControl {
+            action: MediaControlAction::SelectSession {
+                session_id: session_id.to_string(),
+            },
+        });
+    });
+
+    let c = Arc::clone(ctx);
+    win.on_linked_media_custom_action(move |action_id| {
+        c.dispatch_ipc_fire_and_forget(IpcRequest::MediaControl {
+            action: MediaControlAction::CustomAction {
+                action_id: action_id.to_string(),
+            },
+        });
+    });
+
+    let c = Arc::clone(ctx);
+    win.on_linked_media_skip_to_queue_item(move |raw_id| {
+        if let Ok(queue_id) = raw_id.trim().parse::<i64>() {
+            c.dispatch_ipc_fire_and_forget(IpcRequest::MediaControl {
+                action: MediaControlAction::SkipToQueueItem { queue_id },
+            });
         }
     });
 }
@@ -699,15 +836,33 @@ fn handle_live_event_side_effects(ctx: &Arc<UiContext>, ev: &LinkEvent) {
             body,
             ..
         } => {
-            if capability.as_str() == "rustlink.notifications"
-                && action == "posted"
-                && let Ok(notif) = serde_json::from_value::<PhoneNotification>(body.clone())
+            if capability.as_str() == "rustlink.media"
+                && action == "report"
+                && let Ok(media) = serde_json::from_value::<MediaState>(body.clone())
             {
-                ctx.rt.spawn(async move {
-                    desktop_notify::show_desktop_notification(&notif).await;
+                let weak = ctx.main_weak.clone();
+                let clock = Arc::clone(&ctx.media_clock);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = weak.upgrade() {
+                        apply_media_state_direct(&w, &media, &clock);
+                    }
                 });
+                return;
             }
-            ctx.refresh();
+            if capability.as_str() == "rustlink.notifications" {
+                if action == "posted"
+                    && let Ok(notif) = serde_json::from_value::<PhoneNotification>(body.clone())
+                {
+                    ctx.rt.spawn(async move {
+                        desktop_notify::show_desktop_notification(&notif).await;
+                    });
+                } else if action == "removed"
+                    && let Some(id) = body.get("id").and_then(serde_json::Value::as_str)
+                {
+                    desktop_notify::forget_notification(id);
+                }
+            }
+            ctx.refresh_throttled();
         }
         LinkEvent::PairingRequested { .. }
         | LinkEvent::PairingCompleted { .. }

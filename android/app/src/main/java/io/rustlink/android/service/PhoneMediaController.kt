@@ -55,24 +55,28 @@ class PhoneMediaController(
     // User-selected session ID (null = auto-select playing/most relevant session).
     private var selectedSessionId: String? = null
 
-    // Cache encoded artwork by track identity so play/pause updates don't re-compress PNGs.
+    // Cache encoded artwork by track identity so play/pause updates don't re-compress
+    // OR re-transmit the ~100 KiB PNG over Bluetooth RFCOMM on every state tick.
     private var lastArtKey: String? = null
     private var lastArtBase64: String? = null
+    private var lastTransmittedArtKey: String? = null
+
+    private val debouncedEmit = Runnable { emitCurrent(forceArtwork = false) }
 
     // Small cache of custom-action icons keyed by "pkg:resId".
     private val actionIconCache = LinkedHashMap<String, String?>()
 
     private val controllerCallback = object : MediaController.Callback() {
         override fun onPlaybackStateChanged(state: PlaybackState?) {
-            emitCurrent()
+            scheduleEmit()
         }
 
         override fun onMetadataChanged(metadata: MediaMetadata?) {
-            emitCurrent()
+            scheduleEmit()
         }
 
         override fun onQueueChanged(queue: MutableList<MediaSession.QueueItem>?) {
-            emitCurrent()
+            scheduleEmit()
         }
 
         override fun onSessionDestroyed() {
@@ -87,11 +91,11 @@ class PhoneMediaController(
 
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-            emitCurrent()
+            scheduleEmit()
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-            emitCurrent()
+            scheduleEmit()
         }
     }
 
@@ -99,7 +103,7 @@ class PhoneMediaController(
         override fun onReceive(context: Context, intent: Intent) {
             val streamType = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC)
             if (streamType == AudioManager.STREAM_MUSIC) {
-                emitCurrent()
+                scheduleEmit()
             }
         }
     }
@@ -127,6 +131,7 @@ class PhoneMediaController(
 
     fun stop() {
         mainHandler.post {
+            mainHandler.removeCallbacks(debouncedEmit)
             unregisterAudioObservers()
             if (started) {
                 runCatching {
@@ -138,12 +143,19 @@ class PhoneMediaController(
         }
     }
 
+    /** Forces the next emitted media state to include full artwork (e.g. on reconnect). */
+    fun resetArtworkSync() {
+        mainHandler.post {
+            lastTransmittedArtKey = null
+        }
+    }
+
     fun snapshot(): MediaState {
         val mgr = context.getSystemService(MediaSessionManager::class.java)
         val controllers = runCatching {
             mgr?.getActiveSessions(listenerComponent).orEmpty()
         }.getOrDefault(registeredControllers.toList())
-        return extractMediaState(controllers)
+        return extractMediaState(controllers, forceArtwork = true)
     }
 
     fun handleControl(body: JsonObject) {
@@ -286,8 +298,14 @@ class PhoneMediaController(
         registeredControllers.clear()
     }
 
-    private fun emitCurrent() {
-        onMediaChanged(extractMediaState(registeredControllers.toList()))
+    private fun scheduleEmit() {
+        mainHandler.removeCallbacks(debouncedEmit)
+        mainHandler.postDelayed(debouncedEmit, EMIT_DEBOUNCE_MS)
+    }
+
+    private fun emitCurrent(forceArtwork: Boolean = false) {
+        mainHandler.removeCallbacks(debouncedEmit)
+        onMediaChanged(extractMediaState(registeredControllers.toList(), forceArtwork = forceArtwork))
     }
 
     private fun sessionIdFor(controller: MediaController): String {
@@ -320,13 +338,17 @@ class PhoneMediaController(
             ?: controllers.firstOrNull()
     }
 
-    private fun extractMediaState(controllers: List<MediaController>): MediaState {
+    private fun extractMediaState(
+        controllers: List<MediaController>,
+        forceArtwork: Boolean,
+    ): MediaState {
         val volume = readVolumeState()
         val outputDevice = resolveOutputDeviceName()
         val primary = selectPrimaryController(controllers)
         val sessions = buildSessionSummaries(controllers, primary)
 
         if (primary == null) {
+            lastTransmittedArtKey = null
             return MediaState(
                 status = "idle",
                 outputDevice = outputDevice,
@@ -348,6 +370,7 @@ class PhoneMediaController(
         val appName = AppGraphics.resolveAppLabel(context, primary.packageName)
 
         if (status != "playing" && status != "paused" && title.isEmpty()) {
+            lastTransmittedArtKey = null
             return MediaState(
                 status = "idle",
                 outputDevice = outputDevice,
@@ -367,7 +390,14 @@ class PhoneMediaController(
 
         val customActions = extractCustomActions(primary.packageName, pb)
         val queue = extractQueue(primary)
-        val artworkPng = resolveArtworkBase64(primary.packageName, meta, title, artist, album)
+        val artworkPng = resolveArtworkBase64(
+            pkg = primary.packageName,
+            meta = meta,
+            title = title,
+            artist = artist,
+            album = album,
+            forceArtwork = forceArtwork,
+        )
 
         return MediaState(
             sessionId = sessionIdFor(primary),
@@ -538,6 +568,7 @@ class PhoneMediaController(
         title: String,
         artist: String,
         album: String,
+        forceArtwork: Boolean,
     ): String? {
         val hasInlineArt = meta != null && (
             meta.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) != null ||
@@ -545,33 +576,41 @@ class PhoneMediaController(
                 meta.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON) != null
             )
         val cacheKey = "$pkg|$title|$artist|$album|$hasInlineArt"
-        if (cacheKey == lastArtKey) {
-            return lastArtBase64
+        if (!forceArtwork && cacheKey == lastTransmittedArtKey) {
+            // Same track artwork was already transmitted; omit it so play/pause/seek/volume
+            // packets stay ~400 bytes over Bluetooth RFCOMM instead of ~120 KiB.
+            return null
         }
 
-        val trackBitmap = extractTrackBitmap(meta)
-        val encoded = if (trackBitmap != null) {
-            AppGraphics.encodeSquareBitmapToPngBase64(
-                trackBitmap,
-                ARTWORK_SIZE_PX,
-                MAX_ARTWORK_RAW_BYTES,
-            ) ?: AppGraphics.encodeSquareBitmapToPngBase64(
-                trackBitmap,
-                FALLBACK_ARTWORK_SIZE_PX,
-                MAX_ARTWORK_RAW_BYTES,
-            )
+        val encoded = if (cacheKey == lastArtKey) {
+            lastArtBase64
         } else {
-            // Fallback to the media app's launcher icon if the player didn't publish album art.
-            AppGraphics.encodeAppIconBase64(
-                context,
-                pkg,
-                FALLBACK_ARTWORK_SIZE_PX,
-                MAX_ARTWORK_RAW_BYTES,
-            )
+            val trackBitmap = extractTrackBitmap(meta)
+            val fresh = if (trackBitmap != null) {
+                AppGraphics.encodeSquareBitmapToPngBase64(
+                    trackBitmap,
+                    ARTWORK_SIZE_PX,
+                    MAX_ARTWORK_RAW_BYTES,
+                ) ?: AppGraphics.encodeSquareBitmapToPngBase64(
+                    trackBitmap,
+                    FALLBACK_ARTWORK_SIZE_PX,
+                    MAX_ARTWORK_RAW_BYTES,
+                )
+            } else {
+                // Fallback to the media app's launcher icon if the player didn't publish album art.
+                AppGraphics.encodeAppIconBase64(
+                    context,
+                    pkg,
+                    FALLBACK_ARTWORK_SIZE_PX,
+                    MAX_ARTWORK_RAW_BYTES,
+                )
+            }
+            lastArtKey = cacheKey
+            lastArtBase64 = fresh
+            fresh
         }
 
-        lastArtKey = cacheKey
-        lastArtBase64 = encoded
+        lastTransmittedArtKey = cacheKey
         return encoded
     }
 
@@ -625,9 +664,10 @@ class PhoneMediaController(
     private fun hasTrackTitle(meta: MediaMetadata?): Boolean = extractTitle(meta).isNotEmpty()
 
     companion object {
-        private const val ARTWORK_SIZE_PX = 192
+        private const val EMIT_DEBOUNCE_MS = 80L
+        private const val ARTWORK_SIZE_PX = 160
         private const val FALLBACK_ARTWORK_SIZE_PX = 128
-        private const val MAX_ARTWORK_RAW_BYTES = 160 * 1024
+        private const val MAX_ARTWORK_RAW_BYTES = 128 * 1024
 
         private const val ACTION_ICON_SIZE_PX = 32
         private const val MAX_ACTION_ICON_RAW_BYTES = 12 * 1024

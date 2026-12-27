@@ -47,6 +47,29 @@ export struct MessagePreviewRow {
     time_text: string,
 }
 
+export struct MediaSessionRow {
+    session_id: string,
+    app_name: string,
+    status: string,
+    title: string,
+    artist: string,
+    active: bool,
+}
+
+export struct MediaCustomActionRow {
+    action_id: string,
+    label: string,
+    icon: image,
+    has_icon: bool,
+}
+
+export struct MediaQueueRow {
+    queue_id: string,
+    index_text: string,
+    title: string,
+    artist: string,
+}
+
 export global Theme {
     in-out property <bool> is_dark: true;
     // 0: Ocean Blue, 1: Cyber Purple, 2: Emerald, 3: Crimson Rose, 4: Amber Gold

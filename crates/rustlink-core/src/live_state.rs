@@ -498,8 +498,22 @@ pub struct MediaStore {
 }
 
 impl MediaStore {
-    pub fn update(&self, peer: DeviceId, state: MediaState) {
+    pub fn update(&self, peer: DeviceId, mut state: MediaState) {
         if let Ok(mut guard) = self.inner.write() {
+            // Preserve the cached track artwork when the phone sends a lightweight
+            // delta update (play/pause/seek/volume) for the same track without
+            // re-transmitting the 160 KiB PNG over Bluetooth RFCOMM.
+            if state.artwork_png.is_none()
+                && state.is_active()
+                && let Some(prev) = guard.get(&peer)
+                && prev.session_id == state.session_id
+                && prev.title == state.title
+                && prev.artist == state.artist
+                && prev.album == state.album
+                && prev.artwork_png.is_some()
+            {
+                state.artwork_png.clone_from(&prev.artwork_png);
+            }
             guard.insert(peer, state);
         }
     }
@@ -556,8 +570,11 @@ impl Feature for MediaFeature {
                 "report" => {
                     let parsed: MediaState = decode_body(&self.capability(), body)?;
                     let clean = parsed.sanitized();
-                    self.store.update(peer, clean.clone());
+                    // Emit the incoming delta payload (without re-serializing cached
+                    // artwork on every play/pause/seek tick) while MediaStore retains
+                    // the full artwork for initial snapshots and CLI queries.
                     let ev = serde_json::to_value(&clean).unwrap_or_else(|_| json!({}));
+                    self.store.update(peer, clean);
                     ctx.emit_feature_event(peer, self.capability(), "report", ev);
                     Ok(FeatureOutcome::Handled)
                 }
