@@ -365,6 +365,13 @@ export component MainWindow inherits Window {
     in-out property <bool> linked_media_lyrics_synced: false;
     in-out property <int> linked_media_active_lyric: -1;
     in-out property <[LyricLineRow]> linked_media_lyrics: [];
+    in-out property <bool> linked_media_canvas_enabled: true;
+    in-out property <bool> linked_media_canvas_available: false;
+    in-out property <bool> linked_media_has_canvas: false;
+    in-out property <image> linked_media_canvas_frame;
+    in-out property <bool> canvas_configured: false;
+    private property <string> canvas_url_draft: "";
+    private property <string> canvas_key_draft: "";
     in-out property <bool> linked_has_hfp: false;
     in-out property <bool> linked_has_pbap: false;
     in-out property <bool> linked_has_map: false;
@@ -424,6 +431,8 @@ export component MainWindow inherits Window {
     callback linked_media_custom_action(string);
     callback linked_media_skip_to_queue_item(string);
     callback linked_media_toggle_lyrics();
+    callback linked_media_toggle_canvas();
+    callback save_canvas_config(string, string);
     callback dismiss_notification(string);
     callback reply_notification(string, string);
     callback mark_notification_read(string);
@@ -871,6 +880,10 @@ export component MainWindow inherits Window {
                     lyrics_synced: root.linked_media_lyrics_synced;
                     active_lyric_index: root.linked_media_active_lyric;
                     lyrics_lines: root.linked_media_lyrics;
+                    canvas_enabled: root.linked_media_canvas_enabled;
+                    canvas_available: root.linked_media_canvas_available;
+                    has_canvas_video: root.linked_media_has_canvas;
+                    canvas_frame: root.linked_media_canvas_frame;
 
                     media_command(cmd) => { root.linked_media_command(cmd); }
                     media_seek_ratio(ratio) => { root.linked_media_seek_ratio(ratio); }
@@ -883,6 +896,7 @@ export component MainWindow inherits Window {
                     media_custom_action(id) => { root.linked_media_custom_action(id); }
                     media_skip_to_queue_item(id) => { root.linked_media_skip_to_queue_item(id); }
                     toggle_lyrics => { root.linked_media_toggle_lyrics(); }
+                    toggle_canvas => { root.linked_media_toggle_canvas(); }
                     select_theme_preset(idx) => { root.select_theme_preset(idx); }
                     toggle_theme => { root.toggle_theme(); }
                 }
@@ -1184,6 +1198,135 @@ export component MainWindow inherits Window {
                             ThemeSwatchBar {
                                 select_preset(idx) => { root.select_theme_preset(idx); }
                                 toggle_dark => { root.toggle_theme(); }
+                            }
+                        }
+                    }
+
+                    // Spotify Canvas Video Card
+                    Rectangle {
+                        border-radius: 16px;
+                        background: Theme.bg_card;
+                        border-width: 1px;
+                        border-color: Theme.border_subtle;
+
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 12px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+
+                                VerticalLayout {
+                                    spacing: 3px;
+                                    Text {
+                                        text: "Spotify Canvas Video Loops (Optional)";
+                                        color: Theme.text_primary;
+                                        font-size: 15px;
+                                        font-weight: 800;
+                                    }
+                                    Text {
+                                        text: "Bring your own HTTPS Canvas API endpoint & Bearer key (stored locally in ~/.config/rustlink/config.toml). Leave empty to use static HD cover art.";
+                                        color: Theme.text_secondary;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    StatusPill {
+                                        label: root.canvas_configured ? "Configured" : "Disabled";
+                                        tone: root.canvas_configured ? Theme.success : Theme.text_muted;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 36px;
+                                    border-radius: 10px;
+                                    background: Theme.bg_input;
+                                    border-width: 1px;
+                                    border-color: Theme.border_input;
+
+                                    if root.canvas_url_draft == "": Text {
+                                        x: 12px;
+                                        y: 0px;
+                                        width: parent.width - 24px;
+                                        height: parent.height;
+                                        text: "HTTPS API URL (e.g. https://canvas.example.com)";
+                                        color: Theme.text_muted;
+                                        font-size: 12.5px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    TextInput {
+                                        x: 12px;
+                                        y: 0px;
+                                        width: parent.width - 24px;
+                                        height: parent.height;
+                                        text <=> root.canvas_url_draft;
+                                        color: Theme.text_primary;
+                                        font-size: 12.5px;
+                                        single-line: true;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 36px;
+                                    border-radius: 10px;
+                                    background: Theme.bg_input;
+                                    border-width: 1px;
+                                    border-color: Theme.border_input;
+
+                                    if root.canvas_key_draft == "": Text {
+                                        x: 12px;
+                                        y: 0px;
+                                        width: parent.width - 24px;
+                                        height: parent.height;
+                                        text: root.canvas_configured
+                                            ? "New Bearer API key (or leave both empty to disable)..."
+                                            : "Bearer API key";
+                                        color: Theme.text_muted;
+                                        font-size: 12.5px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    TextInput {
+                                        x: 12px;
+                                        y: 0px;
+                                        width: parent.width - 24px;
+                                        height: parent.height;
+                                        text <=> root.canvas_key_draft;
+                                        color: Theme.text_primary;
+                                        font-size: 12.5px;
+                                        single-line: true;
+                                        input-type: password;
+                                        vertical-alignment: center;
+                                        accepted => {
+                                            root.save_canvas_config(root.canvas_url_draft, root.canvas_key_draft);
+                                            root.canvas_url_draft = "";
+                                            root.canvas_key_draft = "";
+                                        }
+                                    }
+                                }
+
+                                PrimaryGradientButton {
+                                    btn_height: 36px;
+                                    text: "Save";
+                                    clicked => {
+                                        root.save_canvas_config(root.canvas_url_draft, root.canvas_key_draft);
+                                        root.canvas_url_draft = "";
+                                        root.canvas_key_draft = "";
+                                    }
+                                }
                             }
                         }
                     }

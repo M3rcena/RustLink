@@ -160,6 +160,12 @@ export component MediaView {
     in property <int> active_lyric_index: -1;
     in property <[LyricLineRow]> lyrics_lines: [];
 
+    // Live Spotify Canvas looping video state
+    in property <bool> canvas_enabled: true;
+    in property <bool> canvas_available: false;
+    in property <bool> has_canvas_video: false;
+    in property <image> canvas_frame;
+
     callback media_command(string);
     callback media_seek_ratio(float);
     callback media_seek_to_ms(int);
@@ -171,6 +177,7 @@ export component MediaView {
     callback media_custom_action(string);
     callback media_skip_to_queue_item(string);
     callback toggle_lyrics();
+    callback toggle_canvas();
     callback select_theme_preset(int);
     callback toggle_theme();
 
@@ -257,6 +264,51 @@ export component MediaView {
                 spacing: 10px;
                 alignment: end;
 
+                // Canvas toggle pill shown whenever the current track has a Spotify Canvas
+                if root.canvas_available: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 36px;
+                        border-radius: 12px;
+                        background: hdr_cnv_t.has-hover
+                            ? Theme.bg_card_hover
+                            : Theme.bg_card;
+                        border-width: 1px;
+                        border-color: root.canvas_enabled
+                            ? Theme.accent.transparentize(0.55)
+                            : Theme.border_subtle;
+
+                        hdr_cnv_t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle_canvas(); }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 11px;
+                            padding-right: 12px;
+                            spacing: 6px;
+                            alignment: center;
+
+                            VerticalLayout {
+                                alignment: center;
+                                SvgIcon {
+                                    commands: "M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z";
+                                    stroke_color: root.canvas_enabled ? Theme.accent : Theme.text_muted;
+                                    size: 14px;
+                                }
+                            }
+
+                            Text {
+                                text: "Canvas";
+                                color: root.canvas_enabled ? Theme.text_primary : Theme.text_muted;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
                 // Always-accessible Lyrics toggle pill in header so users can turn lyrics on/off
                 // even when the side panel is collapsed for an instrumental track
                 VerticalLayout {
@@ -316,8 +368,10 @@ export component MediaView {
         }
 
         // ADAPTIVE HERO STAGE:
-        // - Side panel open (Lyrics or Queue): Artwork on left + full-height panel on right
-        // - No lyrics & no queue: Artwork glides smoothly to dead-center with zero empty cards!
+        // - Canvas + Lyrics + Queue (wide): 3-column balanced stage (9:16 Canvas | Lyrics | Up Next)
+        // - Canvas + 1 panel (no queue): Centered balanced pair (capped width, zero empty void)
+        // - Square Artwork + 1 panel: Full-width 1:1 Artwork + Lyrics or Up Next
+        // - No panels: Artwork / Canvas glides smoothly to center
         stage := Rectangle {
             vertical-stretch: 1;
             min-height: 360px;
@@ -325,16 +379,35 @@ export component MediaView {
 
             private property <length> gap: 16px;
             private property <length> fillet: 24px;
-            private property <length> art_w: root.show_side_panel
-                ? Math.max(360px, Math.min(self.height, self.width * 0.54))
-                : Math.max(360px, Math.min(self.height, self.width * 0.72));
-            private property <length> art_x: root.show_side_panel
-                ? 0px
-                : (self.width - self.art_w) / 2;
+            private property <bool> show_dual_panels: root.has_canvas_video
+                && root.show_lyrics_panel
+                && root.queue.length > 0
+                && self.width >= 1020px;
+            private property <length> art_w: root.has_canvas_video
+                ? (root.show_side_panel
+                    ? Math.max(350px, Math.min(self.height * 0.60, self.width * 0.34))
+                    : Math.max(350px, Math.min(self.height * 0.60, self.width * 0.54)))
+                : (root.show_side_panel
+                    ? Math.max(360px, Math.min(self.height, self.width * 0.54))
+                    : Math.max(360px, Math.min(self.height, self.width * 0.72)));
+            private property <length> right_queue_w: self.show_dual_panels
+                ? Math.max(300px, Math.min(370px, self.width * 0.26))
+                : 0px;
+            private property <length> single_side_w: root.has_canvas_video && !self.show_dual_panels
+                ? Math.min(self.width - self.art_w - self.gap, 680px)
+                : (self.width - self.art_w - self.gap);
+            private property <length> lyrics_w: self.show_dual_panels
+                ? (self.width - self.art_w - self.right_queue_w - self.gap * 2)
+                : self.single_side_w;
+            private property <length> art_x: !root.show_side_panel
+                ? (self.width - self.art_w) / 2
+                : (root.has_canvas_video && !self.show_dual_panels
+                    ? (self.width - (self.art_w + self.gap + self.single_side_w)) / 2
+                    : 0px);
             private property <length> next_w: Math.max(210px, Math.min(264px, self.art_w * 0.44));
             private property <length> next_h: 64px;
 
-            // 1. TRUE 1:1 SQUARE HD ALBUM ARTWORK (glides smoothly between left & center)
+            // 1. ADAPTIVE HERO ARTWORK / 9:16 SPOTIFY CANVAS VIDEO
             art_wrap := Rectangle {
                 x: stage.art_x;
                 y: 0px;
@@ -349,18 +422,25 @@ export component MediaView {
                     height: parent.height;
                     border-radius: 26px;
                     background: Theme.bg_card;
-                    border-width: root.has_media_artwork ? 0px : 1px;
+                    border-width: (root.has_canvas_video || root.has_media_artwork) ? 0px : 1px;
                     border-color: Theme.border_subtle;
                     clip: true;
 
-                    if root.has_media_artwork: Image {
+                    if root.has_canvas_video: Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.canvas_frame;
+                        image-fit: cover;
+                    }
+
+                    if !root.has_canvas_video && root.has_media_artwork: Image {
                         width: 100%;
                         height: 100%;
                         source: root.media_artwork;
                         image-fit: cover;
                     }
 
-                    if !root.has_media_artwork: VerticalLayout {
+                    if !root.has_canvas_video && !root.has_media_artwork: VerticalLayout {
                         alignment: center;
                         spacing: 12px;
                         padding: 28px;
@@ -553,15 +633,16 @@ export component MediaView {
 
             // 3A. FULL-HEIGHT LYRICS PANEL (only shown when lyrics exist or are loading)
             if root.show_lyrics_panel: Rectangle {
-                x: stage.art_w + stage.gap;
+                x: stage.art_x + stage.art_w + stage.gap;
                 y: 0px;
-                width: stage.width - stage.art_w - stage.gap;
+                width: stage.lyrics_w;
                 height: stage.height;
                 border-radius: 26px;
                 background: Theme.bg_card;
                 border-width: 1px;
                 border-color: Theme.border_subtle;
                 clip: true;
+                animate x, width { duration: 300ms; easing: ease-out; }
 
                 VerticalLayout {
                     padding: 26px;
@@ -712,17 +793,21 @@ export component MediaView {
                 }
             }
 
-            // 3B. AUTOMATIC UP NEXT QUEUE PANEL (when track has no lyrics but exposes a queue)
-            if root.show_queue_panel: Rectangle {
-                x: stage.art_w + stage.gap;
+            // 3B. UP NEXT QUEUE PANEL (shown as right 3rd column alongside Canvas + Lyrics,
+            // or as the primary side panel when a track has no lyrics)
+            if root.show_queue_panel || stage.show_dual_panels: Rectangle {
+                x: stage.show_dual_panels
+                    ? (stage.art_x + stage.art_w + stage.gap + stage.lyrics_w + stage.gap)
+                    : (stage.art_x + stage.art_w + stage.gap);
                 y: 0px;
-                width: stage.width - stage.art_w - stage.gap;
+                width: stage.show_dual_panels ? stage.right_queue_w : stage.single_side_w;
                 height: stage.height;
                 border-radius: 26px;
                 background: Theme.bg_card;
                 border-width: 1px;
                 border-color: Theme.border_subtle;
                 clip: true;
+                animate x, width { duration: 300ms; easing: ease-out; }
 
                 VerticalLayout {
                     padding: 24px;

@@ -33,6 +33,12 @@ pub struct DaemonConfig {
     pub discovery_interval_secs: u64,
     pub heartbeat_interval_secs: u64,
     pub enabled_features: Vec<String>,
+    /// Optional self-hosted Spotify Canvas API base URL (stored locally only).
+    #[serde(default)]
+    pub canvas_api_url: String,
+    /// Optional Bearer key for the configured Canvas API (stored locally only).
+    #[serde(default)]
+    pub canvas_api_key: String,
 }
 
 impl Default for DaemonConfig {
@@ -48,6 +54,8 @@ impl Default for DaemonConfig {
             discovery_interval_secs: 5,
             heartbeat_interval_secs: 15,
             enabled_features: vec![Capability::PING.to_owned()],
+            canvas_api_url: String::new(),
+            canvas_api_key: String::new(),
         }
     }
 }

@@ -1,4 +1,5 @@
 mod backend;
+mod canvas;
 mod clipboard;
 mod desktop_notify;
 mod icon_cache;
@@ -31,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 use rustlink_bluetooth::{BtAddress, BtMediaCommand};
-use rustlink_core::{AppPaths, LinkEvent};
+use rustlink_core::{AppPaths, DaemonConfig, LinkEvent};
 use rustlink_ipc::{IpcClient, IpcRequest, IpcResponse};
 use rustlink_protocol::{
     DeviceId, MediaControlAction, MediaState, PhoneNotification, SmsMessage, SmsSendRequest,
@@ -43,6 +44,10 @@ use tracing_subscriber::EnvFilter;
 use crate::backend::{
     DaemonSnapshot, ensure_local_daemon, fetch_snapshot, format_event_parts, send_ipc,
     summarize_ipc_response,
+};
+use crate::canvas::{
+    CANVAS_FPS, CanvasUiState, clear_negative_cache, fetch_canvas_clip, is_valid_spotify_track_id,
+    parse_canvas_host, resolve_api_config,
 };
 use crate::generated::{EventRow, MainWindow, SplashWindow, Theme};
 use crate::icon_cache::cache_slint_image_bytes;
@@ -79,10 +84,12 @@ struct BootResult {
 struct UiContext {
     rt: tokio::runtime::Handle,
     socket_path: PathBuf,
+    config_path: PathBuf,
     show_all_bt_devices: Arc<AtomicBool>,
     scan_owned_by_ui: Arc<AtomicBool>,
     media_clock: Arc<Mutex<MediaClockAnchor>>,
     lyrics_state: Arc<Mutex<LyricsUiState>>,
+    canvas_state: Arc<Mutex<CanvasUiState>>,
     sms_state: Arc<Mutex<SmsUiState>>,
     last_refresh_at: Arc<Mutex<Option<Instant>>>,
     trailing_refresh_scheduled: Arc<AtomicBool>,
@@ -104,7 +111,77 @@ impl UiContext {
         });
         if let Some(pm) = maybe_media {
             self.sync_lyrics_for_media(&pm);
+            self.sync_canvas_for_media(&pm);
         }
+    }
+
+    fn sync_canvas_for_media(&self, pm: &MediaState) {
+        let active = pm.is_active();
+        let tid = pm.track_id.trim();
+
+        let target_tid = if active && is_valid_spotify_track_id(tid) {
+            tid.to_owned()
+        } else {
+            String::new()
+        };
+
+        let fetch_args: Option<(String, String, String)> = {
+            let Ok(mut st) = self.canvas_state.lock() else {
+                return;
+            };
+            if st.track_id == target_tid {
+                return;
+            }
+            st.track_id.clone_from(&target_tid);
+            st.clip = None;
+            st.frame_idx = 0;
+
+            if target_tid.is_empty() || !st.is_configured() {
+                None
+            } else {
+                Some((st.api_host.clone(), target_tid, st.api_key.clone()))
+            }
+        };
+
+        let weak = self.main_weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_linked_media_canvas_available(false);
+                w.set_linked_media_has_canvas(false);
+                w.set_linked_media_canvas_frame(slint::Image::default());
+            }
+        });
+
+        if let Some((host, expected_tid, api_key)) = fetch_args {
+            self.spawn_canvas_fetch(host, expected_tid, api_key);
+        }
+    }
+
+    fn spawn_canvas_fetch(&self, host: String, expected_tid: String, api_key: String) {
+        let weak = self.main_weak.clone();
+        let canvas_arc = Arc::clone(&self.canvas_state);
+        self.rt.spawn(async move {
+            let clip = fetch_canvas_clip(&host, &expected_tid, &api_key, &canvas_arc).await;
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(w) = weak.upgrade() else {
+                    return;
+                };
+                if let Ok(mut st) = canvas_arc.lock()
+                    && st.track_id == expected_tid
+                    && let Some(loaded) = clip
+                {
+                    st.clip = Some(loaded);
+                    st.frame_idx = 0;
+                    w.set_linked_media_canvas_available(true);
+                    if let Some(img) = st.current_frame() {
+                        w.set_linked_media_canvas_frame(img);
+                        w.set_linked_media_has_canvas(true);
+                    } else {
+                        w.set_linked_media_has_canvas(false);
+                    }
+                }
+            });
+        });
     }
 
     fn sync_lyrics_for_media(&self, pm: &MediaState) {
@@ -412,6 +489,7 @@ fn main() -> ExitCode {
         }
     };
 
+    let config_path = paths.config_file();
     let boot = run_startup_splash(&rt, paths);
     let socket_path = boot.socket_path;
     let embedded_handle = boot.embedded_handle;
@@ -420,6 +498,7 @@ fn main() -> ExitCode {
     let exit_code = run_main_window(
         rt.handle().clone(),
         socket_path.clone(),
+        config_path,
         embedded_handle.is_some(),
         boot.initial_snapshot,
         boot.error,
@@ -560,6 +639,7 @@ fn update_splash(weak: &Weak<SplashWindow>, progress: f32, text: &str) {
 fn run_main_window(
     rt: tokio::runtime::Handle,
     socket_path: PathBuf,
+    config_path: PathBuf,
     embedded_daemon: bool,
     initial_snapshot: Option<DaemonSnapshot>,
     initial_error: Option<String>,
@@ -573,8 +653,17 @@ fn run_main_window(
         }
     };
 
+    let loaded_cfg = DaemonConfig::load_or_create(&config_path).unwrap_or_default();
+    let (active_canvas_host, active_canvas_key) =
+        resolve_api_config(&loaded_cfg.canvas_api_url, &loaded_cfg.canvas_api_key);
+    let canvas_configured = !active_canvas_host.is_empty() && !active_canvas_key.is_empty();
+
     let media_clock = Arc::new(Mutex::new(MediaClockAnchor::default()));
     let lyrics_state = Arc::new(Mutex::new(LyricsUiState::default()));
+    let canvas_state = Arc::new(Mutex::new(CanvasUiState::new(
+        active_canvas_host,
+        active_canvas_key,
+    )));
     let sms_state = Arc::new(Mutex::new(SmsUiState::default()));
     let should_auto_scan = initial_snapshot
         .as_ref()
@@ -582,6 +671,7 @@ fn run_main_window(
 
     main_win.set_embedded_daemon(embedded_daemon);
     main_win.set_local_socket_path(socket_path.display().to_string().into());
+    main_win.set_canvas_configured(canvas_configured);
     let initial_media = initial_snapshot.as_ref().and_then(|s| s.peer_media.clone());
     if let Some(snap) = initial_snapshot {
         apply_snapshot_direct(&main_win, &snap, false, &media_clock, &sms_state);
@@ -594,10 +684,12 @@ fn run_main_window(
     let ctx = Arc::new(UiContext {
         rt,
         socket_path,
+        config_path,
         show_all_bt_devices: Arc::new(AtomicBool::new(false)),
         scan_owned_by_ui,
         media_clock: Arc::clone(&media_clock),
         lyrics_state: Arc::clone(&lyrics_state),
+        canvas_state: Arc::clone(&canvas_state),
         sms_state: Arc::clone(&sms_state),
         last_refresh_at: Arc::new(Mutex::new(None)),
         trailing_refresh_scheduled: Arc::new(AtomicBool::new(false)),
@@ -607,6 +699,7 @@ fn run_main_window(
 
     if let Some(pm) = initial_media {
         ctx.sync_lyrics_for_media(&pm);
+        ctx.sync_canvas_for_media(&pm);
     }
 
     wire_shell_callbacks(&main_win, &ctx);
@@ -614,11 +707,74 @@ fn run_main_window(
     wire_messages_and_reply_callbacks(&main_win, &ctx);
     spawn_event_subscriber(Arc::clone(&ctx));
 
-    // Check lyric sync every 250 ms for tight beat-accurate highlighting, while
-    // only updating the progress bar / M:SS label once per displayed second.
+    let _canvas_timer = start_canvas_timer(
+        &main_win,
+        Arc::clone(&media_clock),
+        Arc::clone(&canvas_state),
+    );
+    let _media_timer = start_media_clock_timer(&main_win, media_clock, lyrics_state);
+
+    // Automatically begin Bluetooth discovery on first start until a phone is chosen.
+    if should_auto_scan {
+        ctx.start_bt_discovery();
+    }
+
+    // Launch maximized on both Wayland (after surface map) and X11.
+    main_win.window().set_maximized(true);
+    let max_weak = main_win.as_weak();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(w) = max_weak.upgrade() {
+            w.window().set_maximized(true);
+        }
+    });
+
+    match main_win.run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            let _ = writeln!(io::stderr().lock(), "error: UI exited with error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn start_canvas_timer(
+    main_win: &MainWindow,
+    media_clock: Arc<Mutex<MediaClockAnchor>>,
+    canvas_state: Arc<Mutex<CanvasUiState>>,
+) -> Timer {
+    let canvas_timer = Timer::default();
+    let canvas_weak = main_win.as_weak();
+    let frame_interval_ms = u64::from(1000 / CANVAS_FPS.max(1));
+    canvas_timer.start(
+        TimerMode::Repeated,
+        Duration::from_millis(frame_interval_ms),
+        move || {
+            let Some(w) = canvas_weak.upgrade() else {
+                return;
+            };
+            if w.get_active_tab() != 1 || !w.get_linked_media_has_canvas() {
+                return;
+            }
+            if !media_clock.lock().is_ok_and(|c| c.playing) {
+                return;
+            }
+            if let Ok(mut st) = canvas_state.lock()
+                && let Some(img) = st.advance_frame()
+            {
+                w.set_linked_media_canvas_frame(img);
+            }
+        },
+    );
+    canvas_timer
+}
+
+fn start_media_clock_timer(
+    main_win: &MainWindow,
+    media_clock: Arc<Mutex<MediaClockAnchor>>,
+    lyrics_state: Arc<Mutex<LyricsUiState>>,
+) -> Timer {
     let media_timer = Timer::default();
     let timer_weak = main_win.as_weak();
-    let timer_lyrics = Arc::clone(&lyrics_state);
     let last_clock_sec = Arc::new(Mutex::new(u64::MAX));
     media_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
         let Ok(anchor) = media_clock.lock() else {
@@ -644,33 +800,12 @@ fn run_main_window(
                 w.set_linked_media_position_text(format_media_clock(current_ms).into());
                 w.set_linked_media_duration_text(format_media_clock(anchor.duration_ms).into());
             }
-            if let Ok(mut lyr) = timer_lyrics.lock() {
+            if let Ok(mut lyr) = lyrics_state.lock() {
                 apply_lyrics_to_window(&w, &mut lyr, current_ms, false);
             }
         }
     });
-
-    // Automatically begin Bluetooth discovery on first start until a phone is chosen.
-    if should_auto_scan {
-        ctx.start_bt_discovery();
-    }
-
-    // Launch maximized on both Wayland (after surface map) and X11.
-    main_win.window().set_maximized(true);
-    let max_weak = main_win.as_weak();
-    let _ = slint::invoke_from_event_loop(move || {
-        if let Some(w) = max_weak.upgrade() {
-            w.window().set_maximized(true);
-        }
-    });
-
-    match main_win.run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            let _ = writeln!(io::stderr().lock(), "error: UI exited with error: {err}");
-            ExitCode::FAILURE
-        }
-    }
+    media_timer
 }
 
 fn wire_shell_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
@@ -1039,6 +1174,90 @@ fn wire_media_lyrics_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
             c.spawn_lyrics_fetch(expected_key, title, artist, album, duration_ms);
         }
     });
+
+    wire_media_canvas_callbacks(win, ctx);
+}
+
+fn wire_media_canvas_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_linked_media_toggle_canvas(move || {
+        let Ok(mut st) = c.canvas_state.lock() else {
+            return;
+        };
+        st.enabled = !st.enabled;
+        if let Some(w) = weak.upgrade() {
+            w.set_linked_media_canvas_enabled(st.enabled);
+            if st.has_clip()
+                && let Some(img) = st.current_frame()
+            {
+                w.set_linked_media_canvas_frame(img);
+                w.set_linked_media_has_canvas(true);
+            } else {
+                w.set_linked_media_has_canvas(false);
+            }
+        }
+    });
+
+    let c = Arc::clone(ctx);
+    let weak = win.as_weak();
+    win.on_save_canvas_config(move |raw_url, raw_key| {
+        let url_trimmed = raw_url.trim().to_owned();
+        let key_trimmed = raw_key.trim().to_owned();
+        if !url_trimmed.is_empty() && parse_canvas_host(&url_trimmed).is_none() {
+            c.set_notice(
+                "Canvas URL must be a valid HTTPS hostname (e.g. https://canvas.example.com)."
+                    .to_owned(),
+                true,
+            );
+            return;
+        }
+        let save_res = DaemonConfig::load_or_create(&c.config_path).and_then(|mut cfg| {
+            if url_trimmed.is_empty() && key_trimmed.is_empty() {
+                cfg.canvas_api_url.clear();
+                cfg.canvas_api_key.clear();
+            } else {
+                if !url_trimmed.is_empty() {
+                    cfg.canvas_api_url.clone_from(&url_trimmed);
+                }
+                if !key_trimmed.is_empty() {
+                    cfg.canvas_api_key.clone_from(&key_trimmed);
+                }
+            }
+            let saved = (cfg.canvas_api_url.clone(), cfg.canvas_api_key.clone());
+            cfg.save(&c.config_path)?;
+            Ok(saved)
+        });
+        match save_res {
+            Ok((saved_url, saved_key)) => {
+                clear_negative_cache();
+                let (host, key) = resolve_api_config(&saved_url, &saved_key);
+                let configured = !host.is_empty() && !key.is_empty();
+                if let Ok(mut st) = c.canvas_state.lock() {
+                    st.api_host = host;
+                    st.api_key = key;
+                    st.track_id.clear();
+                    st.clip = None;
+                }
+                if let Some(w) = weak.upgrade() {
+                    w.set_canvas_configured(configured);
+                    if !configured {
+                        w.set_linked_media_canvas_available(false);
+                        w.set_linked_media_has_canvas(false);
+                        w.set_linked_media_canvas_frame(slint::Image::default());
+                    }
+                }
+                let msg = if configured {
+                    "Saved local Spotify Canvas configuration".to_owned()
+                } else {
+                    "Disabled Spotify Canvas (cleared local config)".to_owned()
+                };
+                c.set_notice(msg, false);
+                c.refresh();
+            }
+            Err(err) => c.set_notice(format!("Failed to save config: {err}"), true),
+        }
+    });
 }
 
 fn wire_messages_and_reply_callbacks(win: &MainWindow, ctx: &Arc<UiContext>) {
@@ -1292,6 +1511,7 @@ fn handle_live_event_side_effects(ctx: &Arc<UiContext>, ev: &LinkEvent) {
                     }
                 });
                 ctx.sync_lyrics_for_media(&media_for_lyrics);
+                ctx.sync_canvas_for_media(&media_for_lyrics);
                 return;
             }
             if capability.as_str() == "rustlink.sms" {

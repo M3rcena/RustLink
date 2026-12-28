@@ -175,6 +175,7 @@ data class MediaState(
     val artist: String = "",
     val album: String = "",
     @SerialName("app_name") val appName: String = "",
+    @SerialName("track_id") val trackId: String = "",
     @SerialName("position_ms") val positionMs: Long = 0,
     @SerialName("duration_ms") val durationMs: Long = 0,
     @SerialName("playback_speed_x100") val playbackSpeedX100: Int = 100,

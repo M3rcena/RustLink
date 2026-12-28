@@ -306,38 +306,54 @@ fn parse_record(rec: &LrcLibRecord) -> Option<LyricsResult> {
 }
 
 async fn https_get(host: &str, path: &str) -> Option<(u16, Vec<u8>)> {
-    let connector = TLS_CONNECTOR.as_ref()?.clone();
-    let tcp = tokio::time::timeout(
-        Duration::from_secs(6),
-        TcpStream::connect((host, HTTPS_PORT)),
-    )
-    .await
-    .ok()?
-    .ok()?;
+    https_request("GET", host, path, &[], MAX_RESPONSE_BYTES, 6).await
+}
 
-    let server_name = ServerName::try_from(host.to_owned()).ok()?;
-    let mut tls = tokio::time::timeout(Duration::from_secs(6), connector.connect(server_name, tcp))
+pub(crate) async fn https_request(
+    method: &str,
+    host: &str,
+    path: &str,
+    extra_headers: &[(&str, &str)],
+    max_bytes: usize,
+    timeout_secs: u64,
+) -> Option<(u16, Vec<u8>)> {
+    let connector = TLS_CONNECTOR.as_ref()?.clone();
+    let io_timeout = Duration::from_secs(timeout_secs);
+    let tcp = tokio::time::timeout(io_timeout, TcpStream::connect((host, HTTPS_PORT)))
         .await
         .ok()?
         .ok()?;
 
-    let req = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: RustLink/0.1.0 (https://github.com/m3rcena/RustLink)\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+    let server_name = ServerName::try_from(host.to_owned()).ok()?;
+    let mut tls = tokio::time::timeout(io_timeout, connector.connect(server_name, tcp))
+        .await
+        .ok()?
+        .ok()?;
+
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: RustLink/0.1.0 (https://github.com/m3rcena/RustLink)\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n"
     );
+    if method == "POST" {
+        req.push_str("Content-Length: 0\r\n");
+    }
+    for (name, value) in extra_headers {
+        let _ = write!(req, "{name}: {value}\r\n");
+    }
+    req.push_str("\r\n");
     tls.write_all(req.as_bytes()).await.ok()?;
     tls.flush().await.ok()?;
 
     let mut raw = Vec::with_capacity(8192);
-    let mut buf = [0_u8; 4096];
+    let mut buf = [0_u8; 8192];
     loop {
-        let n = tokio::time::timeout(Duration::from_secs(6), tls.read(&mut buf))
+        let n = tokio::time::timeout(io_timeout, tls.read(&mut buf))
             .await
             .ok()?
             .ok()?;
         if n == 0 {
             break;
         }
-        if raw.len().saturating_add(n) > MAX_RESPONSE_BYTES {
+        if raw.len().saturating_add(n) > max_bytes {
             return None;
         }
         raw.extend_from_slice(&buf[..n]);

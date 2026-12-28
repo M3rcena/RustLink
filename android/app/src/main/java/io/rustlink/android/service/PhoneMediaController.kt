@@ -399,6 +399,7 @@ class PhoneMediaController(
 
         val customActions = extractCustomActions(primary.packageName, pb)
         val queue = extractQueue(primary)
+        val trackId = extractSpotifyTrackId(primary, meta, title)
         val artworkPng = resolveArtworkBase64(
             pkg = primary.packageName,
             meta = meta,
@@ -415,6 +416,7 @@ class PhoneMediaController(
             artist = artist,
             album = album,
             appName = appName,
+            trackId = trackId,
             positionMs = position,
             durationMs = duration,
             playbackSpeedX100 = speedX100,
@@ -710,6 +712,41 @@ class PhoneMediaController(
             ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST))
             ?.trim().orEmpty()
 
+    private fun extractSpotifyTrackId(
+        controller: MediaController,
+        meta: MediaMetadata?,
+        title: String,
+    ): String {
+        val isSpotify = controller.packageName.contains("spotify", ignoreCase = true)
+        val candidates = ArrayList<String>(6)
+        if (meta != null) {
+            meta.getString(MediaMetadata.METADATA_KEY_MEDIA_ID)?.let { candidates.add(it) }
+            meta.getString(MediaMetadata.METADATA_KEY_MEDIA_URI)?.let { candidates.add(it) }
+            runCatching { meta.description?.mediaId }?.getOrNull()?.let { candidates.add(it) }
+            runCatching { meta.description?.mediaUri?.toString() }?.getOrNull()?.let { candidates.add(it) }
+        }
+        // Spotify sometimes places the active track's mediaId on queue[0].
+        if (isSpotify) {
+            runCatching { controller.queue }.getOrNull()?.firstOrNull()?.let { q0 ->
+                val qTitle = q0.description.title?.toString()?.trim().orEmpty()
+                if (title.isEmpty() || qTitle.equals(title, ignoreCase = true)) {
+                    q0.description.mediaId?.let { candidates.add(it) }
+                    q0.description.mediaUri?.toString()?.let { candidates.add(it) }
+                }
+            }
+        }
+
+        for (raw in candidates) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) continue
+            SPOTIFY_URI_REGEX.find(trimmed)?.let { return it.groupValues[1] }
+            if (isSpotify && BARE_SPOTIFY_ID_REGEX.matches(trimmed)) {
+                return trimmed
+            }
+        }
+        return ""
+    }
+
     private fun isPlaying(pb: PlaybackState?): Boolean =
         pb?.state == PlaybackState.STATE_PLAYING || pb?.state == PlaybackState.STATE_BUFFERING
 
@@ -738,5 +775,8 @@ class PhoneMediaController(
         private const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
         private const val ACTION_STREAM_MUTE_CHANGED = "android.media.STREAM_MUTE_CHANGED_ACTION"
         private const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+        private val SPOTIFY_URI_REGEX =
+            Regex("(?:spotify:track:|open\\.spotify\\.com/track/)([A-Za-z0-9]{22})")
+        private val BARE_SPOTIFY_ID_REGEX = Regex("^[A-Za-z0-9]{22}$")
     }
 }

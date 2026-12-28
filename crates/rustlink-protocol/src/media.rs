@@ -188,6 +188,9 @@ pub struct MediaState {
     pub album: String,
     #[serde(default)]
     pub app_name: String,
+    /// Optional platform track identifier (e.g. 22-char Spotify track ID for Canvas).
+    #[serde(default)]
+    pub track_id: String,
     #[serde(default)]
     pub position_ms: u64,
     #[serde(default)]
@@ -228,6 +231,7 @@ impl Default for MediaState {
             artist: String::new(),
             album: String::new(),
             app_name: String::new(),
+            track_id: String::new(),
             position_ms: 0,
             duration_ms: 0,
             playback_speed_x100: default_speed_x100(),
@@ -258,6 +262,7 @@ impl MediaState {
         } else {
             sanitize_device_name(&self.app_name)
         };
+        self.track_id = clean_text(&self.track_id, 64, false);
         self.output_device = clean_text(&self.output_device, 96, false);
         if self.duration_ms > 0 && self.position_ms > self.duration_ms {
             self.position_ms = self.duration_ms;
@@ -314,6 +319,7 @@ mod tests {
             artist: "Queen\0".to_owned(),
             album: "A Night at the Opera".to_owned(),
             app_name: "Spotify".to_owned(),
+            track_id: "78XfOXpUShe7mFwhjBEd94".to_owned(),
             position_ms: 400_000,
             duration_ms: 354_000,
             playback_speed_x100: 150,
